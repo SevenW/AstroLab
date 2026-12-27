@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "astrolab"
+dynamic = ["version"]
+description = "Compare astrophotography processing tools side by side with measurable criteria"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "astropy>=5.0",
+    "tifffile>=2023.1",
+    "PySide6>=6.5",
+    "appdirs>=1.4",
+    "packaging>=23",
+    "onnxruntime>=1.16",
+    "opencv-python-headless>=4.8",
+]
+
+[project.scripts]
+astrolab = "astrolab.ui.mainwindow:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "astrolab.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["astrolab*"]

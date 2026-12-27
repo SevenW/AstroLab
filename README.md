@@ -1,0 +1,76 @@
+# AstroLab
+
+Compare astrophotography processing tools side by side, with measurable criteria. Start point: a linear, already-composed RGB image (mono also loads). Each processing step compares tools on the **same immutable input** in a synchronized 2x2 view.
+
+**Milestone 1: background extraction (BGE).** SPCC, sharpening and denoising come later.
+
+Adapted from [StretchLab](https://github.com/SevenW/StretchLab) (synchronized tiles, pyramid rendering, latest-wins workers, transparent metrics). GPL-3.0-or-later, see [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## Run
+
+```
+run_astrolab.bat                       # GUI (creates %LOCALAPPDATA%\AstroLab\venv on first run)
+run_astrolab.bat path\to\stack.fit
+run_astrolab.bat --demo                # synthetic field
+run_astrolab.bat bge image.fit --inject --gradient-test --out runs\m45     # headless
+```
+
+Python 3.10+. Tests: `python -m pytest tests` (set `QT_QPA_PLATFORM=offscreen`).
+Local images in `testimages/` and generated results in `runs/` are not included in the repository.
+
+## Tools compared
+
+| Candidate | How it runs | Status |
+|---|---|---|
+| Siril **sample-based** BGE (RBF or polynomial) | `siril-cli -s` script, `subsky -rbf ...` / `subsky <degree> ...` | tested against a fake `siril-cli`; **not yet run against a real Siril** |
+| Siril **automatic** (sample-free) BGE | `subsky -auto ...` (Siril 1.5; crop black borders first) | same |
+| GraXpert AI | installed GraXpert ONNX model, run directly on CPU | classical RBF/splines/Kriging still use the GraXpert CLI and are unverified |
+| AstroLab reference (RBF / polynomial, honours your regions) | in process | verified |
+| Imported results (PixInsight, APP, GradientXTerminator in Photoshop, ...) | File > Import | verified |
+
+Set executable locations in File > Tool locations (or `ASTROLAB_SIRIL`, `ASTROLAB_GRAXPERT`). External commands run in isolated temp folders; your files are never touched. Orientation flips in their output are detected and corrected.
+
+For GraXpert AI, install a background-extraction model through GraXpert first. AstroLab discovers
+models in GraXpert's user data folder, selects the latest installed version by default, and does
+not download or bundle models. AI BGE runs on CPU, following the Siril GraXpert AI interface;
+the GPU option applies only to the GraXpert CLI. Classical methods still require the executable.
+
+## What is measured
+
+All masks come from the *input* only: valid, stars, sky, nebula (auto proxy, extend it with **protect** regions: Regions menu or `P`; `K` shows the masks). Metrics are offset-invariant (GraXpert adds a pedestal and clips to [0, 1]).
+
+* **Residual gradient** on the sky, per channel, plus colour gradient.
+* **Background model** image for every candidate (native when the tool writes one, otherwise input minus output, checked for consistency). View: `F2`.
+* **Signal loss** (nebulosity absorbed by the model), per R/G/B: the model inside the nebula is compared with a smooth trend inferred from clean sky. Reference surfaces disagree (that *is* the BGE ambiguity), so the result is a **bracket** (polynomial extrapolation .. thin-plate interpolation) with the midpoint first. On synthetic ground truth the truth fell inside the bracket. Absorbed-signal map: `F3`.
+* **Injection test** (ground truth): known faint blobs (neutral, blue, red) are added to clean sky, the tool is re-run, and the fraction lost is measured per channel.
+* **Gradient test** (ground truth): a known skyglow is added, the tool is re-run, and the leftover gradient and the nebula signal lost because of it are measured. Useful when the supplied image is already flat, as the M45 test image is.
+* **Over-subtraction / clipping**: dark regions in nebula and star halos, negative and saturated pixels.
+* **Colour patches**: low-passed chroma deviation above a threshold, listed with position, size, hue and whether it lies in the nebula; overlay `F4`. Patches on clean sky raise a flag.
+
+Ranking is the trade-off plot (residual gradient vs estimated loss, Pareto front) with raw numbers and flags, not a single score. Display is a shared STF-style stretch with the sky pedestal matched between tiles, so differences you see are structure, not offsets.
+
+## Siril
+
+Add the `siril/` folder to Siril's script folders (Preferences > Scripts) and run **AstroLab**. File > Send selected result to Siril replaces the pixel data under an image lock with undo. This bridge is **untested with a live Siril**.
+
+## Layout
+
+```
+astrolab/
+  fileio.py        unclipped float32 FITS/TIFF I/O
+  masks.py         valid / stars / sky / nebula masks, regions
+  metrics/bge.py   BGE metrics
+  inject.py        injection and gradient tests
+  adapters/        siril, graxpert, reference, shared process runner
+  workspace.py     headless core (candidates, scoring, export + manifest)
+  display.py       shared stretch, pedestal matching, 8-bit pyramids
+  ui/              PySide6 app
+  cli.py           headless `bge` command
+```
+
+## Known limitations
+
+* The auto nebula mask is a proxy; the signal-loss estimate is only as good as the nebula region. Draw protect regions on the real nebulosity.
+* Divide-mode (multiplicative) corrections are scored on input minus output; interpret with care.
+* Not yet verified live: real Siril (output offset/clipping of `subsky`, availability of `-auto`), GraXpert classical methods, the Siril bridge.
+* Later milestones: RGB SPCC, sharpening (Siril RL, optional RC-Astro BXT), denoising.
