@@ -3,6 +3,7 @@
 """AstroLab main window: candidate list, 2x2 comparison, metrics and trade-off plot."""
 from __future__ import annotations
 
+import json
 import math
 import os
 import sys
@@ -50,6 +51,9 @@ def _validate_comparison(value):
                 or not 0 <= strength <= 1):
             raise ValueError("invalid candidate settings")
         ids.add(ident)
+    presets = value.get("presets", [])
+    if not isinstance(presets, list) or any(not isinstance(p, str) for p in presets):
+        raise ValueError("invalid preset list")
     viewports, mode, sigma = value.get("viewports"), value.get("mode"), value.get("signal_sigma")
     if (not isinstance(viewports, list) or len(viewports) != 4
             or any(not isinstance(slot, str) or (slot != "original" and slot not in ids) for slot in viewports)
@@ -103,7 +107,8 @@ class MainWindow(QMainWindow):
         self._settings_error = ""
         try:
             saved = settings.load(strict=True).get("comparison")
-            self._comparison = _validate_comparison(saved) if saved is not None else self._default_comparison()
+            self._comparison = (self._with_new_presets(_validate_comparison(saved)) if saved is not None
+                                else self._default_comparison())
         except (OSError, ValueError) as e:
             self._settings_error = f"Could not restore comparison settings: {e}. Default candidates are unchecked."
             self._comparison = self._default_comparison(enable_defaults=False)
@@ -316,8 +321,10 @@ class MainWindow(QMainWindow):
         return [
             ("Siril sample-based, RBF", "siril", siril.spec_to_dict(siril.SirilSample(interp="rbf")),
              "Siril sample-based (RBF)"),
-            ("Siril sample-based, polynomial", "siril", siril.spec_to_dict(siril.SirilSample(interp="poly", degree=2)),
-             "Siril sample-based (poly 2)"),
+            ("Siril sample-based, polynomial degree 2", "siril",
+             siril.spec_to_dict(siril.SirilSample(interp="poly", degree=2)), "Siril sample-based (poly 2)"),
+            ("Siril sample-based, polynomial degree 3", "siril",
+             siril.spec_to_dict(siril.SirilSample(interp="poly", degree=3)), "Siril sample-based (poly 3)"),
             ("Siril automatic (sample-free)", "siril", siril.spec_to_dict(siril.SirilAuto()), "Siril automatic"),
             ("Siril automatic (Python)", "siril_native", siril.spec_to_dict(siril.SirilAuto()),
              "Siril automatic (Python)"),
@@ -326,9 +333,25 @@ class MainWindow(QMainWindow):
              graxpert.spec_to_dict(graxpert.GraXpertSpec(method="rbf", smoothing=0.1)), "GraXpert RBF"),
             ("AstroLab reference, RBF (masked)", "reference", dict(method="rbf", use_mask=True),
              "AstroLab reference (RBF, masked)"),
-            ("AstroLab reference, polynomial", "reference", dict(method="poly", degree=2, use_mask=True),
+            ("AstroLab reference, polynomial degree 2", "reference", dict(method="poly", degree=2, use_mask=True),
              "AstroLab reference (poly 2)"),
+            ("AstroLab reference, polynomial degree 3", "reference", dict(method="poly", degree=3, use_mask=True),
+             "AstroLab reference (poly 3)"),
         ]
+
+    @staticmethod
+    def _preset_key(tool, params):
+        return f"{tool}:{json.dumps(params, sort_keys=True)}"
+
+    def _with_new_presets(self, comparison):
+        """Append presets added since the settings were saved, unchecked, without touching the user's list."""
+        known = set(comparison.get("presets", ()))
+        present = {self._preset_key(c["tool"], c["params"]) for c in comparison["candidates"]}
+        added = [{"id": uuid.uuid4().hex, "tool": tool, "params": dict(params), "label": label,
+                  "enabled": False, "strength": 1.0}
+                 for _, tool, params, label in self._add_choices()
+                 if self._preset_key(tool, params) not in known | present]
+        return {**comparison, "candidates": comparison["candidates"] + added}
 
     def _default_comparison(self, enable_defaults=True):
         status = self._tool_status
@@ -342,7 +365,10 @@ class MainWindow(QMainWindow):
         ids = [c["id"] for c in candidates if c["enabled"]][:3]
         viewports = (["original"] + ids + ["original"] * 4)[:4]
         return {"version": 1, "candidates": candidates, "viewports": viewports,
-                "mode": "corrected", "signal_sigma": 2.0}
+                "mode": "corrected", "signal_sigma": 2.0, "presets": self._preset_keys()}
+
+    def _preset_keys(self):
+        return [self._preset_key(tool, params) for _, tool, params, _ in self._add_choices()]
 
     def _restore_comparison(self):
         ws = self.session.ws
@@ -379,6 +405,7 @@ class MainWindow(QMainWindow):
             "viewports": [keys.get(tile.view.key, "original") for tile in self.grid.tiles],
             "mode": self.grid.mode,
             "signal_sigma": ws.mask_params.signal_sigma,
+            "presets": self._preset_keys(),
         }
         try:
             settings.set_comparison(self._comparison)

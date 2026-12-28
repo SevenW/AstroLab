@@ -71,7 +71,8 @@ candidates you want to run; opening an image automatically runs the checked cand
 reports a failure. You can still run an individual unchecked candidate with **Run**.
 Choose each viewport's candidate using its selector or double-click a candidate to assign it to
 the selected viewport. In the corrected-image view (`F1`), hold **B** to show the original in
-all viewports and release it to return to the corrected results.
+all viewports and release it to return to the corrected results. See [docs/candidates.md](docs/candidates.md)
+for what each candidate does and [docs/M45_comparison.md](docs/M45_comparison.md) for a measured comparison.
 
 Candidate selections, parameters, labels, correction strengths, viewport assignments, view mode,
 and the applied nebula threshold are saved for the next run. Imported results are specific to

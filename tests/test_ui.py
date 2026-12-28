@@ -211,6 +211,38 @@ class UiSmoke(unittest.TestCase):
         w.close()
         s.pool.shutdown(wait=True)
 
+    def test_new_presets_are_added_unchecked_once_to_saved_comparison(self):
+        probe = UiSession()
+        window = MainWindow(probe)
+        legacy = window._default_comparison()
+        window.close()
+        probe.pool.shutdown(wait=True)
+        degree3 = [c for c in legacy["candidates"] if c["params"].get("degree") == 3]
+        self.assertEqual({c["tool"] for c in degree3}, {"siril", "reference"})
+        keep = [c for c in legacy["candidates"] if c not in degree3]
+        keep[0]["enabled"] = True
+        legacy.update(candidates=keep, viewports=["original"] * 4)
+        legacy.pop("presets")
+        settings.save({"comparison": legacy})
+
+        s = UiSession()
+        w = MainWindow(s)
+        added = [c for c in s.ws.candidates if c.params.get("degree") == 3]
+        self.assertEqual({c.tool for c in added}, {"siril", "reference"})
+        self.assertFalse(any(c.enabled for c in added))
+        self.assertEqual([c.settings_id for c in s.ws.candidates[:len(keep)]], [c["id"] for c in keep])
+        self.assertTrue(s.ws.candidates[0].enabled)
+        w._pick_candidate(added[0].uid)
+        w.remove_selected()
+        w.close()
+        s.pool.shutdown(wait=True)
+
+        s2 = UiSession()
+        w2 = MainWindow(s2)
+        self.assertEqual(sum(c.params.get("degree") == 3 for c in s2.ws.candidates), 1)
+        w2.close()
+        s2.pool.shutdown(wait=True)
+
     def test_open_is_blocked_while_jobs_are_active(self):
         s = UiSession()
         messages = []
