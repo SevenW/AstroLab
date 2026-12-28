@@ -8,7 +8,7 @@ approach of the Siril GraXpert AI Model Interface. BGE inference runs on CPU, as
 
 Classical modes (RBF, splines, Kriging) take their sample points from a preferences file
 passed to the GraXpert executable. AstroLab generates those points on the sky mask so that
-protected regions are honoured. This route is not yet verified against a live GraXpert.
+protected regions are honoured. Classical settings are not yet fully validated.
 
 Behaviour worth knowing, from GraXpert's source: subtraction adds back ``mean(background)`` and the
 corrected image is clipped to [0, 1].  The metrics are offset-invariant and flag clipping.
@@ -222,12 +222,14 @@ class GraXpertAdapter:
                 prefs_name = "prefs.json"
                 with open(os.path.join(d, prefs_name), "w", encoding="utf-8") as fh:
                     json.dump(prefs, fh)
-                warnings.append("classical GraXpert route is unverified against a live GraXpert")
+                warnings.append("classical GraXpert settings are not fully validated")
             code, text = run_process([self.exe] + spec.args("in.fits", "out", prefs_name), d, ctx)
             out_path = os.path.join(d, "out.fits")
             if code != 0 or not os.path.isfile(out_path):
                 tail = "\n".join(text.strip().splitlines()[-12:])
                 raise ToolError(f"GraXpert failed (exit {code}):\n{tail}")
+            if "ill-conditioned matrix" in text.lower():
+                warnings.append("GraXpert reported an ill-conditioned matrix; the background model may be inaccurate")
             out = fileio.load(out_path).data
             model = None
             bg_path = os.path.join(d, "out_background.fits")

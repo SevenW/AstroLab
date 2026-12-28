@@ -39,7 +39,7 @@ Local images in `testimages/` and generated results in `runs/` are not included 
 |---|---|---|
 | Siril **sample-based** BGE (RBF or polynomial) | `siril-cli -s` script, `subsky -rbf ...` / `subsky <degree> ...` | tested against a fake `siril-cli`; **not yet run against a real Siril** |
 | Siril **automatic** (sample-free) BGE | `subsky -auto ...` (Siril 1.5; crop black borders first) | same |
-| GraXpert AI | installed GraXpert ONNX model, run directly on CPU | classical RBF/splines/Kriging still use the GraXpert CLI and are unverified |
+| GraXpert AI | installed GraXpert ONNX model, run directly on CPU | classical methods use the GraXpert CLI; RBF smoke-tested on Mac, other settings unverified |
 | AstroLab reference (RBF / polynomial, honours your regions) | in process | verified |
 | Imported results (PixInsight, APP, GradientXTerminator in Photoshop, ...) | File > Import | verified |
 
@@ -49,6 +49,8 @@ For GraXpert AI, install a background-extraction model through GraXpert first. A
 models in GraXpert's user data folder, selects the latest installed version by default, and does
 not download or bundle models. AI BGE runs on CPU, following the Siril GraXpert AI interface;
 the GPU option applies only to the GraXpert CLI. Classical methods still require the executable.
+On the M45 test image, GraXpert 3.0.2 RBF completed but reported an ill-conditioned fit;
+AstroLab displays this warning when GraXpert reports it.
 
 ## Standalone Siril background extraction
 
@@ -126,5 +128,5 @@ astrolab/
 
 * The auto nebula mask is a proxy; the signal-loss estimate is only as good as the nebula region. Draw protect regions on the real nebulosity.
 * Divide-mode (multiplicative) corrections are scored on input minus output; interpret with care.
-* Not yet verified live: real Siril (output offset/clipping of `subsky`, availability of `-auto`), GraXpert classical methods, the Siril bridge.
+* Not yet verified live: real Siril (output offset/clipping of `subsky`, availability of `-auto`), GraXpert splines/Kriging and other classical settings, the Siril bridge.
 * Later milestones: RGB SPCC, sharpening (Siril RL, optional RC-Astro BXT), denoising.

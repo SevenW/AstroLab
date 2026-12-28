@@ -246,6 +246,8 @@ if "-s" in args:       # siril: -d dir -s script
     fits.PrimaryHDU(data - 0.01, header=fits.getheader(os.path.join(d, "in.fit"))).writeto(os.path.join(d, "out.fit"), overwrite=True)
 else:                  # graxpert: in.fits -cli ... -output out
     d = os.getcwd()
+    if os.environ.get("FAKE_GRA_WARNING") == "1":
+        print("LinAlgWarning: Ill-conditioned matrix: result may not be accurate.")
     data = fits.getdata(os.path.join(d, args[0])).astype(np.float32)
     hdr = fits.getheader(os.path.join(d, args[0]))
     flip = os.environ.get("FAKE_FLIP") == "1"
@@ -279,10 +281,11 @@ class ExternalAdapters(unittest.TestCase):
         os.environ["FAKE_LOG"] = self.log
         os.environ.pop("FAKE_MODE", None)
         os.environ.pop("FAKE_FLIP", None)
+        os.environ.pop("FAKE_GRA_WARNING", None)
         self.img = synth.make_field((120, 160), stars=40).image
 
     def tearDown(self):
-        for k in ("FAKE_MODE", "FAKE_FLIP", "FAKE_LOG"):
+        for k in ("FAKE_MODE", "FAKE_FLIP", "FAKE_LOG", "FAKE_GRA_WARNING"):
             os.environ.pop(k, None)
         self.tmp.cleanup()
 
@@ -378,7 +381,8 @@ class ExternalAdapters(unittest.TestCase):
         res = ad.run(self.img, graxpert.GraXpertSpec(method="rbf", grid=8), RunContext(masks=m))
         args = self.calls()[-1]
         self.assertIn("-preferences_file", args)
-        self.assertTrue(any("unverified" in w for w in res.warnings))
+        self.assertTrue(any("not fully validated" in w for w in res.warnings))
+        self.assertFalse(any("ill-conditioned" in w for w in res.warnings))
         self.assertTrue(any("flipped" in w for w in res.warnings))
         self.assertEqual(res.model_source, "native")
         np.testing.assert_allclose(self.img - res.output, 0.02, atol=1e-6)
@@ -386,6 +390,13 @@ class ExternalAdapters(unittest.TestCase):
         self.assertGreater(len(pts), 10)
         for x, y in pts:
             self.assertTrue(m.sky[y // m.factor, x // m.factor])
+
+    def test_graxpert_classical_surfaces_ill_conditioning_warning(self):
+        os.environ["FAKE_GRA_WARNING"] = "1"
+        ad = graxpert.GraXpertAdapter(self.exe)
+        m = M.build_masks(self.img)
+        res = ad.run(self.img, graxpert.GraXpertSpec(method="rbf", grid=8), RunContext(masks=m))
+        self.assertTrue(any("ill-conditioned" in w for w in res.warnings))
 
 
 class GradientTest(unittest.TestCase):
