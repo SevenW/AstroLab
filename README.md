@@ -8,12 +8,27 @@ Adapted from [StretchLab](https://github.com/SevenW/StretchLab) (synchronized ti
 
 ## Run
 
+Windows:
+
 ```
 run_astrolab.bat                       # GUI (creates %LOCALAPPDATA%\AstroLab\venv on first run)
 run_astrolab.bat path\to\stack.fit
 run_astrolab.bat --demo                # synthetic field
 run_astrolab.bat bge image.fit --inject --gradient-test --out runs\m45     # headless
 ```
+
+macOS (also works on Linux):
+
+```sh
+./run_astrolab.sh                      # GUI
+./run_astrolab.sh path/to/stack.fit
+./run_astrolab.sh --demo               # synthetic field
+./run_astrolab.sh bge image.fit --inject --gradient-test --out runs/m45
+```
+
+The macOS launcher creates its virtual environment in `~/Library/Application Support/AstroLab/venv`
+(on Linux, `~/.local/share/AstroLab/venv`). Set `ASTROLAB_VENV` to use another location.
+Both launchers install dependencies on first run and when `requirements.txt` changes.
 
 Python 3.10+. Tests: `python -m pytest tests` (set `QT_QPA_PLATFORM=offscreen`).
 Local images in `testimages/` and generated results in `runs/` are not included in the repository.
