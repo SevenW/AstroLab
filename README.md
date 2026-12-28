@@ -50,6 +50,45 @@ models in GraXpert's user data folder, selects the latest installed version by d
 not download or bundle models. AI BGE runs on CPU, following the Siril GraXpert AI interface;
 the GPU option applies only to the GraXpert CLI. Classical methods still require the executable.
 
+## Standalone Siril background extraction
+
+`astrolab/siril_bge.py` adapts Siril's algorithms to Python; it does not require Siril
+and is independent of the GUI's external Siril candidate. It accepts linear floating-point
+mono `(H, W)` or channel-first RGB `(3, H, W)` NumPy arrays, normally scaled to 0-1:
+
+```python
+from astrolab.siril_bge import extract_background
+result = extract_background(image, method="rbf", samples=20, tolerance=1.0)
+corrected, background, sample_xy = result
+result = extract_background(image, method="poly", degree=2)
+result = extract_background(image, method="auto", simplified=True, degree=1)
+```
+
+`rbf` and `poly` generate and filter a 25-pixel sample grid; `optimize=True` moves samples
+to nearby darker patches and `border=50` excludes a 50-pixel border. Set `tolerance=0`
+to keep all positive samples. `auto` is Siril's separate sample-free multiscale method;
+its optional simplified stage first fits a polynomial. Crop black stacking borders before
+using `auto`. Both methods can remove real nebulosity; inspect the background model.
+The returned model is the absolute background, not the offset-corrected subtraction.
+Use `correction="divide"` for multiplicative correction.
+On a synthetic linear-gradient test, the default sample-free fit left much of the gradient,
+whereas its simplified polynomial-first option removed it; check the result rather than
+assuming either option works for every image.
+
+The module can also run directly on floating-point FITS or `.npy` files:
+
+```text
+python -m astrolab.siril_bge input.fit output.fit --method auto
+python -m astrolab.siril_bge input.fit output.fit --method rbf --samples 20 --border 50
+python -m astrolab.siril_bge input.npy output.npy --method poly --degree 2
+python -m astrolab.siril_bge --help
+```
+
+Inputs and outputs must have matching formats; output files are never overwritten.
+NumPy and SciPy are required, plus Astropy for FITS. This adaptation covers regular-grid
+sampling, not Siril's random/CFA/dither options. Numerical differences from Siril are possible
+and direct comparison against a real Siril 1.5 build has not yet been performed.
+
 ## What is measured
 
 All masks come from the *input* only: valid, stars, sky, nebula (auto proxy, extend it with **protect** regions: Regions menu or `P`; `K` shows the masks). Metrics are offset-invariant (GraXpert adds a pedestal and clips to [0, 1]).
