@@ -37,13 +37,19 @@ Local images in `testimages/` and generated results in `runs/` are not included 
 
 | Candidate | How it runs | Status |
 |---|---|---|
-| Siril **sample-based** BGE (RBF or polynomial) | `siril-cli -s` script, `subsky -rbf ...` / `subsky <degree> ...` | tested against a fake `siril-cli`; **not yet run against a real Siril** |
-| Siril **automatic** (sample-free) BGE | `subsky -auto ...` (Siril 1.5; crop black borders first) | same |
+| Siril **sample-based** BGE (RBF or polynomial) | `siril-cli -s` script, `subsky -rbf ...` / `subsky <degree> ...` | sample-based methods tested against Siril 1.4.6; some options require 1.5 |
+| Siril **automatic** (sample-free) BGE | `subsky -auto ...` (Siril 1.5; crop black borders first) | external automatic mode requires Siril 1.5 |
+| Siril automatic **(Python)** | in-process adaptation; crop black borders first | available without Siril; not yet compared against a real Siril 1.5 build |
 | GraXpert AI | installed GraXpert ONNX model, run directly on CPU | classical methods use the GraXpert CLI; RBF smoke-tested on Mac, other settings unverified |
 | AstroLab reference (RBF / polynomial, honours your regions) | in process | verified |
 | Imported results (PixInsight, APP, GradientXTerminator in Photoshop, ...) | File > Import | verified |
 
 Set executable locations in File > Tool locations (or `ASTROLAB_SIRIL`, `ASTROLAB_GRAXPERT`). External commands run in isolated temp folders; your files are never touched. Orientation flips in their output are detected and corrected.
+
+When Siril is unavailable or older than 1.5, the default automatic candidate is explicitly
+labelled **Siril automatic (Python)** instead of invoking the external Siril automatic mode.
+It can also be added separately when Siril 1.5 is installed. On Siril 1.4, sample-based
+division, random sampling, gradient optimization and border options require an upgrade to 1.5.
 
 For GraXpert AI, install a background-extraction model through GraXpert first. AstroLab discovers
 models in GraXpert's user data folder, selects the latest installed version by default, and does
@@ -55,7 +61,7 @@ AstroLab displays this warning when GraXpert reports it.
 ## Standalone Siril background extraction
 
 `astrolab/siril_bge.py` adapts Siril's algorithms to Python; it does not require Siril
-and is independent of the GUI's external Siril candidate. It accepts linear floating-point
+and powers the separately labelled Python automatic candidate. It accepts linear floating-point
 mono `(H, W)` or channel-first RGB `(3, H, W)` NumPy arrays, normally scaled to 0-1:
 
 ```python

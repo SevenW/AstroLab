@@ -80,7 +80,7 @@ def write_fits(path: str, data: np.ndarray, header=None, roworder: str = "TOP-DO
     for key in ("BZERO", "BSCALE", "DATAMIN", "DATAMAX"):
         hdr.remove(key, ignore_missing=True)
     hdr["ROWORDER"] = roworder.upper()
-    fits.PrimaryHDU(data=np.ascontiguousarray(arr), header=hdr).writeto(path, overwrite=True)
+    fits.PrimaryHDU(data=np.ascontiguousarray(arr, dtype=">f4"), header=hdr).writeto(path, overwrite=True)
 
 
 def read_tiff(path: str) -> ImageData:

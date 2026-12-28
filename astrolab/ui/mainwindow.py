@@ -191,6 +191,8 @@ class MainWindow(QMainWindow):
             ("Siril sample-based, polynomial", "siril", siril.spec_to_dict(siril.SirilSample(interp="poly", degree=2)),
              "Siril sample-based (poly 2)"),
             ("Siril automatic (sample-free)", "siril", siril.spec_to_dict(siril.SirilAuto()), "Siril automatic"),
+            ("Siril automatic (Python)", "siril_native", siril.spec_to_dict(siril.SirilAuto()),
+             "Siril automatic (Python)"),
             ("GraXpert AI", "graxpert", graxpert.spec_to_dict(graxpert.GraXpertSpec()), "GraXpert AI"),
             ("GraXpert RBF (sample points from sky mask)", "graxpert",
              graxpert.spec_to_dict(graxpert.GraXpertSpec(method="rbf", smoothing=0.1)), "GraXpert RBF"),
@@ -219,7 +221,7 @@ class MainWindow(QMainWindow):
         ws = self.session.ws
         status = ws.tool_status()
         added = 0
-        for tool, params, label in default_candidates():
+        for tool, params, label in default_candidates(status["siril"][0], status["siril"][2]):
             if status[tool][0]:
                 ws.add_candidate(tool, params, label)
                 added += 1

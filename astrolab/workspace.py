@@ -19,15 +19,19 @@ from .adapters.base import Cancelled, RunContext, ToolError, match_orientation
 from .metrics import bge
 from .model import DIVIDE, SUBTRACT, Candidate, derive_model
 
-TOOL_LABELS = {"reference": "AstroLab reference", "siril": "Siril", "graxpert": "GraXpert",
+TOOL_LABELS = {"reference": "AstroLab reference", "siril": "Siril", "siril_native": "Siril Python",
+               "graxpert": "GraXpert",
                "import": "Imported"}
 
 
-def default_candidates() -> list[tuple[str, dict, str]]:
+def default_candidates(siril_available: bool = True, siril_version: tuple | None = None
+                       ) -> list[tuple[str, dict, str]]:
     """The recommended first comparison: both Siril BGEs, GraXpert AI and the in-house control."""
+    native_auto = not siril_available or (siril_version is not None and siril_version < siril.MIN_VERSION_AUTO)
     return [
         ("siril", siril.spec_to_dict(siril.SirilSample(interp="rbf")), "Siril sample-based (RBF)"),
-        ("siril", siril.spec_to_dict(siril.SirilAuto()), "Siril automatic"),
+        ("siril_native" if native_auto else "siril", siril.spec_to_dict(siril.SirilAuto()),
+         "Siril automatic (Python)" if native_auto else "Siril automatic"),
         ("graxpert", graxpert.spec_to_dict(graxpert.GraXpertSpec()), "GraXpert AI"),
         ("reference", dict(method="rbf", use_mask=True), "AstroLab reference (RBF, masked)"),
     ]
@@ -117,7 +121,8 @@ class Workspace:
                 ver = self.siril.version()
             except Exception as e:  # noqa: BLE001
                 s_msg = f"{s_msg} (version check failed: {e})"
-        return {"siril": (s_ok, s_msg, ver), "graxpert": (g_ok, g_msg, None),
+        return {"siril": (s_ok, s_msg, ver), "siril_native": (True, "in-process Python adaptation", None),
+                "graxpert": (g_ok, g_msg, None),
                 "reference": (True, "built in", None)}
 
     def _dispatch(self, c: Candidate, inp: np.ndarray, ctx: RunContext):
@@ -125,6 +130,11 @@ class Workspace:
             return reference.run(inp, c.params, ctx)
         if c.tool == "siril":
             return self.siril.run(inp, siril.spec_from_dict(c.params), ctx, self.header)
+        if c.tool == "siril_native":
+            spec = siril.spec_from_dict(c.params)
+            if not isinstance(spec, siril.SirilAuto):
+                raise ToolError("Siril Python candidate requires automatic parameters")
+            return siril.run_native_auto(inp, spec, ctx)
         if c.tool == "graxpert":
             return self.graxpert.run(inp, graxpert.GraXpertSpec(**c.params), ctx, self.header)
         raise ToolError(f"unknown tool {c.tool!r}")

@@ -53,8 +53,8 @@ def cmd_bge(args) -> int:
         ws.set_regions(regs)
     status = ws.tool_status()
     wanted = set(args.tools.split(","))
-    for tool, params, label in default_candidates():
-        if tool not in wanted:
+    for tool, params, label in default_candidates(status["siril"][0], status["siril"][2]):
+        if tool not in wanted and not (tool == "siril_native" and "siril" in wanted):
             continue
         ok, msg, _ = status[tool]
         if not ok:

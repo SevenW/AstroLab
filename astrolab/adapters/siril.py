@@ -23,7 +23,7 @@ import numpy as np
 
 from .. import fileio
 from ..model import SUBTRACT
-from .base import RunContext, RunResult, TempDir, ToolError, find_executable, match_orientation, run_process
+from .base import Cancelled, RunContext, RunResult, TempDir, ToolError, find_executable, match_orientation, run_process
 
 MIN_VERSION_SAMPLE = (1, 2, 0)
 MIN_VERSION_AUTO = (1, 5, 0)
@@ -44,7 +44,10 @@ class SirilSample:
 
     method = "samples"
 
-    def args(self) -> list[str]:
+    def args(self, version: tuple[int, int, int] | None = None) -> list[str]:
+        if version is not None and version < MIN_VERSION_AUTO:
+            if self.mode != SUBTRACT or self.random or self.gradient or self.border:
+                raise ToolError("Siril sample-based division, random, gradient and border options require 1.5.0+")
         a = ["-rbf"] if self.interp == "rbf" else [str(int(self.degree))]
         a += [f"-samples={int(self.samples)}", f"-tolerance={self.tolerance:g}"]
         if self.interp == "rbf":
@@ -54,7 +57,8 @@ class SirilSample:
                 a.append(flag)
         if self.border:
             a.append(f"-border={self.border}")
-        a.append(f"-mode={'divide' if self.mode == 'divide' else 'subtract'}")
+        if version is None or version >= MIN_VERSION_AUTO:
+            a.append(f"-mode={'divide' if self.mode == 'divide' else 'subtract'}")
         return a
 
     def label(self) -> str:
@@ -113,11 +117,35 @@ def locate() -> str | None:
 
 
 def script_text(spec, version: tuple | None) -> str:
-    lines = []
-    if spec.method == "auto":
-        lines.append("requires 1.5.0")
-    lines += ["load in.fit", "subsky " + " ".join(spec.args()), "save out"]
+    modern = spec.method == "auto" or version is None or version >= MIN_VERSION_AUTO
+    args = spec.args(version) if spec.method == "samples" else spec.args()
+    lines = ["requires 1.5.0" if modern else "requires 1.2.0",
+             "load in.fit", "subsky " + " ".join(args), "save out"]
     return "\n".join(lines) + "\n"
+
+
+def run_native_auto(inp: np.ndarray, spec: SirilAuto, ctx: RunContext) -> RunResult:
+    """Run the separately labelled Python adaptation without invoking Siril."""
+    from ..siril_bge import extract_background
+
+    t0 = time.perf_counter()
+    output = np.empty_like(inp)
+    background = np.empty_like(inp)
+    for channel in range(inp.shape[0]):
+        if ctx.cancel.is_set():
+            raise Cancelled()
+        result = extract_background(
+            inp[channel], method="auto", correction=spec.mode, scale=spec.scale,
+            smoothness=spec.smoothness, protect=spec.protect,
+            protect_threshold=spec.protect_threshold, protect_amount=spec.protect_amount,
+            simplified=spec.simplified, degree=spec.degree, downsample=spec.downsample)
+        output[channel], background[channel] = result.output, result.background
+    if ctx.cancel.is_set():
+        raise Cancelled()
+    return RunResult(output, background, "native", spec.mode, "Siril 1.5 Python adaptation",
+                     time.perf_counter() - t0,
+                     ["Python adaptation, not the Siril executable; numerical results may differ",
+                      "automatic model fits the whole image: crop black stacking borders first"])
 
 
 class SirilAdapter:
@@ -146,6 +174,8 @@ class SirilAdapter:
         if v is not None and v < need:
             raise ToolError(f"{spec.label()} needs Siril {'.'.join(map(str, need))}+, found "
                             f"{'.'.join(map(str, v))}")
+        if spec.method == "samples":
+            spec.args(v)
 
     def run(self, inp: np.ndarray, spec, ctx: RunContext, header=None) -> RunResult:
         ok, msg = self.available()

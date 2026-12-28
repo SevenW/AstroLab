@@ -15,7 +15,7 @@ from astrolab.adapters import graxpert, reference, siril
 from astrolab.adapters.base import Cancelled, RunContext, ToolError, match_orientation
 from astrolab.metrics import bge
 from astrolab.model import DIVIDE, derive_model
-from astrolab.workspace import Workspace
+from astrolab.workspace import Workspace, default_candidates
 
 
 def rect(cx, cy, hx, hy):
@@ -52,6 +52,29 @@ class FileIO(unittest.TestCase):
             fileio.write_fits(p, np.zeros((2, 8, 8), np.float32))
             with self.assertRaises(ValueError):
                 fileio.load(p)
+
+    def test_write_fits_does_not_mutate_shared_input_during_write(self):
+        from astropy.io.fits.file import _File
+
+        data = np.linspace(0.01, 0.9, 3 * 40 * 60, dtype=np.float32).reshape(3, 40, 60)
+        original = data.copy()
+        writearray = _File.writearray
+        observed = []
+
+        def verify_input(file, array):
+            if array.ndim >= 2:
+                np.testing.assert_array_equal(data, original)
+                observed.append(True)
+            return writearray(file, array)
+
+        with tempfile.TemporaryDirectory() as t, patch.object(_File, "writearray", verify_input):
+            for channels in (1, 3):
+                for order in ("TOP-DOWN", "BOTTOM-UP"):
+                    observed.clear()
+                    path = os.path.join(t, f"shared_{channels}_{order}.fit")
+                    fileio.write_fits(path, data[:channels], roworder=order)
+                    np.testing.assert_array_equal(fileio.load(path).data, original[:channels])
+                    self.assertTrue(observed)
 
 
 class Geometry(unittest.TestCase):
@@ -213,12 +236,20 @@ class SirilSpec(unittest.TestCase):
         self.assertIn("-degree=2", a)
         self.assertEqual(siril.spec_from_dict(siril.spec_to_dict(siril.SirilAuto(scale=7))).scale, 7)
 
-    def test_script_requires_version_for_auto(self):
+    def test_script_requires_version_and_uses_legacy_sample_syntax(self):
         self.assertTrue(siril.script_text(siril.SirilAuto(), None).startswith("requires 1.5.0"))
         txt = siril.script_text(siril.SirilSample(), None)
-        self.assertNotIn("requires", txt)
+        self.assertTrue(txt.startswith("requires 1.5.0"))
         self.assertIn("load in.fit", txt)
         self.assertIn("save out", txt)
+        legacy = siril.script_text(siril.SirilSample(), (1, 4, 6))
+        self.assertTrue(legacy.startswith("requires 1.2.0"))
+        self.assertIn("subsky -rbf -samples=20 -tolerance=1 -smooth=0.5", legacy)
+        self.assertNotIn("-mode", legacy)
+        for spec in (siril.SirilSample(mode=DIVIDE), siril.SirilSample(random=True),
+                     siril.SirilSample(gradient=True), siril.SirilSample(border="50")):
+            with self.assertRaisesRegex(ToolError, "require 1.5.0"):
+                siril.script_text(spec, (1, 4, 6))
         self.assertEqual(siril.parse_version("siril 1.5.0-rc1 (x)"), (1, 5, 0))
 
 
@@ -471,6 +502,32 @@ class SirilBridgeTest(unittest.TestCase):
 
 
 class WorkspaceFlow(unittest.TestCase):
+    def test_default_auto_candidate_depends_on_siril_version(self):
+        for available, version in ((False, None), (True, (1, 4, 6))):
+            candidates = default_candidates(available, version)
+            self.assertEqual(candidates[1][0], "siril_native")
+            self.assertIn("Python", candidates[1][2])
+        self.assertEqual(default_candidates(True, (1, 5, 0))[1][0], "siril")
+
+    def test_python_auto_runs_without_siril_and_honours_cancellation(self):
+        from astrolab.siril_bge import extract_background
+
+        img = synth.make_field((96, 128), stars=10).image
+        ws = Workspace()
+        ws.siril.exe = None
+        ws.set_image(img)
+        spec = siril.SirilAuto(simplified=True, degree=2)
+        c = ws.add_candidate("siril_native", siril.spec_to_dict(spec), "Siril automatic (Python)")
+        ws.run(c)
+        self.assertTrue(c.ok, c.error)
+        expected = extract_background(img, method="auto", simplified=True, degree=2)
+        np.testing.assert_allclose(c.output, expected.output)
+        self.assertTrue(any("Python adaptation" in warning for warning in c.warnings))
+        ctx = RunContext()
+        ctx.cancel.set()
+        with self.assertRaises(Cancelled):
+            siril.run_native_auto(img, spec, ctx)
+
     def test_run_inject_export_and_rescoring_on_new_regions(self):
         f = synth.make_field((400, 560), seed=8, stars=60)
         ws = Workspace()

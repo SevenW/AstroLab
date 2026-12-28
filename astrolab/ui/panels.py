@@ -27,7 +27,7 @@ class ParamDialog(QDialog):
         self.widgets: dict = {}
         form = QFormLayout(self)
         for key, val in params.items():
-            if key == "method" and tool == "siril":
+            if key == "method" and tool in ("siril", "siril_native"):
                 continue                                   # fixed by the candidate type
             w = self._widget(key, val)
             self.widgets[key] = (w, val)
