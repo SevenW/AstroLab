@@ -61,7 +61,9 @@ class UiSession(QObject):
         self.stretch: display.Stretch | None = None
         self.sources: dict[tuple, display.Source] = {}
         self._building: set[tuple] = set()
+        self._generation = 0
         self._jobs = 0
+        self._run_futures = {}
         self._lock = threading.Lock()
         self.ws.listeners.append(self._on_workspace_event)
 
@@ -99,8 +101,12 @@ class UiSession(QObject):
     def _handle_event(self, arg):
         event, payload = arg
         if event == "image":
-            self.sources.clear()
+            with self._lock:
+                self._generation += 1
+                self._building.clear()
+                self.sources.clear()
             self.stretch = display.make_stretch(self.ws.input)
+            self.source(INPUT, "corrected")
             self.imageChanged.emit()
         elif event == "masks":
             self._drop_sources(modes=("patches",))
@@ -122,34 +128,78 @@ class UiSession(QObject):
         self.sourcesChanged.emit()
 
     # ------------------------------------------------------------ actions
+    def _can_open(self) -> bool:
+        if self._jobs:
+            self.message.emit("Wait for current jobs to finish before opening another image.")
+            return False
+        return True
+
     def open(self, path: str):
+        if not self._can_open():
+            return
         self.message.emit(f"Loading {os.path.basename(path)} ...")
         self.submit(self.ws.load, path, on_done=lambda _: self.message.emit(
             f"Loaded {self.ws.name}: {self.ws.input.shape[2]}x{self.ws.input.shape[1]}x{self.ws.input.shape[0]}; "
             f"analysis 1/{self.ws.masks.factor}"))
 
     def open_demo(self):
+        if not self._can_open():
+            return
         from ..synth import make_field
         f = make_field((900, 1300), seed=1)
         self.submit(self.ws.set_image, f.image, None, "synthetic demo", "")
 
     def open_array(self, data, name: str = "Siril image"):
+        if not self._can_open():
+            return
         self.submit(self.ws.set_image, data, None, name, "")
 
     def run(self, c):
-        self.submit(self.ws.run, c)
-
-    def run_with_strength(self, c, strength: float):
-        c.strength = strength
+        if self.ws.input is None:
+            self.message.emit("Open an image before running a candidate.")
+            return
+        if c.status == "running":
+            self.message.emit(f"{c.label} is already running.")
+            return
         c.status = "running"
         self._drop_sources(uid=c.uid)
         self.ws.emit("candidate", c)
+        cancel = threading.Event()
+
+        def finished(_):
+            if self._run_futures.get(c.uid) == (future, cancel):
+                self._run_futures.pop(c.uid)
+
+        def failed(error):
+            finished(None)
+            c.status, c.error = "failed", str(error)
+            self.ws.emit("candidate", c)
+            self._error(error)
+
+        future = self.submit(self.ws.run, c, cancel, on_done=finished, on_error=failed)
+        self._run_futures[c.uid] = (future, cancel)
+
+    def cancel(self, c):
+        job = self._run_futures.get(c.uid)
+        if job is None:
+            self.ws.cancel(c)
+            return
+        future, cancel = job
+        cancel.set()
+        if future.cancel():
+            self._run_futures.pop(c.uid)
+            c.status, c.error = "cancelled", "cancelled"
+            self.ws.emit("candidate", c)
+            self._job_done(None)
+
+    def run_with_strength(self, c, strength: float):
+        c.strength = strength
         self.message.emit(f"Running {c.label} at {strength * 100:g}% strength ...")
         self.run(c)
 
     def run_all(self):
         for c in self.ws.candidates:
-            if c.status in ("pending", "failed", "cancelled"):
+            if c.enabled and c.status in ("pending", "failed", "cancelled"):
                 self.run(c)
 
     def run_injection(self, c):
@@ -180,16 +230,21 @@ class UiSession(QObject):
         if src is not None:
             return src
         with self._lock:
-            if k in self._building:
+            generation = self._generation
+            token = (generation, k)
+            if token in self._building:
                 return None
-            self._building.add(k)
-        self.submit(self._build, key, mode, on_done=lambda s, k=k: self._built(k, s),
-                    on_error=lambda e, k=k: self._built(k, None), track=False)
+            self._building.add(token)
+        self.submit(self._build, key, mode,
+                    on_done=lambda s: self._built(k, generation, s),
+                    on_error=lambda e: self._built(k, generation, None), track=False)
         return None
 
-    def _built(self, k, src):
+    def _built(self, k, generation, src):
         with self._lock:
-            self._building.discard(k)
+            self._building.discard((generation, k))
+            if generation != self._generation:
+                return
         if src is not None:
             self.sources[k] = src
             self.sourcesChanged.emit()

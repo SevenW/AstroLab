@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import itertools
+import uuid
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -33,6 +34,8 @@ class Candidate:
     warnings: list[str] = field(default_factory=list)
     report: object | None = None              # metrics.bge.BgeReport
     strength: float = 1.0                     # blend between input and tool output, 0-1
+    enabled: bool = True                      # included in automatic and Run all processing
+    settings_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
     @property
     def ok(self) -> bool:

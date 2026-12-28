@@ -65,6 +65,19 @@ The **Experiment** controls let you explore the sky/nebula trade-off:
 Automatic detection is only a proxy: broad faint nebulosity and skyglow can be ambiguous.
 Use protect and clean-sky include regions to provide guidance, and inspect the resulting masks.
 
+The candidate list shows the available presets, including tools that are not installed. Check the
+candidates you want to run; opening an image automatically runs the checked candidates, and
+**Run all** runs checked pending, failed, or cancelled candidates. An unavailable checked tool
+reports a failure. You can still run an individual unchecked candidate with **Run**.
+Choose each viewport's candidate using its selector or double-click a candidate to assign it to
+the selected viewport. In the corrected-image view (`F1`), hold **B** to show the original in
+all viewports and release it to return to the corrected results.
+
+Candidate selections, parameters, labels, correction strengths, viewport assignments, view mode,
+and the applied nebula threshold are saved for the next run. Imported results are specific to
+their image and are not restored automatically. Opening another image waits until current jobs
+have finished.
+
 When Siril is unavailable or older than 1.5, the default automatic candidate is explicitly
 labelled **Siril automatic (Python)** instead of invoking the external Siril automatic mode.
 It can also be added separately when Siril 1.5 is installed. On Siril 1.4, sample-based

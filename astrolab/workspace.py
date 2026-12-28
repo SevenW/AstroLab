@@ -164,16 +164,18 @@ class Workspace:
                 f"output blended with input at {c.strength * 100:g}% strength; model derived from the blended result")
         return result
 
-    def run(self, c: Candidate) -> Candidate:
+    def run(self, c: Candidate, cancel: threading.Event | None = None) -> Candidate:
         """Run one candidate synchronously (call from a worker thread) and score it."""
         if self.input is None or self.masks is None:
             raise RuntimeError("no input image")
-        ev = threading.Event()
+        ev = cancel if cancel is not None else threading.Event()
         self._cancel[c.uid] = ev
         ctx = RunContext(cancel=ev, masks=self.masks, workdir_root=self.workdir_root)
         c.status, c.error, c.warnings = "running", "", []
         self.emit("candidate", c)
         try:
+            if ev.is_set():
+                raise Cancelled()
             res = self._dispatch(c, self.input, ctx)
             with self.lock:
                 self._store(c, res)

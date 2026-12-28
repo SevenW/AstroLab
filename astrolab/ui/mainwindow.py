@@ -3,15 +3,18 @@
 """AstroLab main window: candidate list, 2x2 comparison, metrics and trade-off plot."""
 from __future__ import annotations
 
+import math
 import os
 import sys
+import uuid
 from dataclasses import replace
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-                               QMessageBox, QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget)
+                               QAbstractSpinBox, QComboBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSlider,
+                               QSplitter, QTextEdit, QVBoxLayout, QWidget)
 
 from .. import __version__, settings
 from .. import masks as masks_mod
@@ -25,6 +28,35 @@ from .views import CompareGrid
 
 STATUS_COLOURS = {"done": "#7ddc8c", "running": "#e8b84a", "failed": "#f07a70", "pending": "#aaaaaa",
                   "cancelled": "#aaaaaa"}
+
+
+def _validate_comparison(value):
+    if not isinstance(value, dict) or value.get("version") != 1:
+        raise ValueError("unsupported comparison settings")
+    candidates = value.get("candidates")
+    if not isinstance(candidates, list):
+        raise ValueError("candidate settings must be a list")
+    ids = set()
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            raise ValueError("invalid candidate settings")
+        ident, tool, label = candidate.get("id"), candidate.get("tool"), candidate.get("label")
+        strength, enabled = candidate.get("strength"), candidate.get("enabled")
+        if (not isinstance(ident, str) or not ident or ident == "original" or ident in ids
+                or tool not in ("siril", "siril_native", "graxpert", "reference")
+                or not isinstance(label, str) or not label or not isinstance(candidate.get("params"), dict)
+                or not isinstance(enabled, bool) or isinstance(strength, bool)
+                or not isinstance(strength, (int, float)) or not math.isfinite(strength)
+                or not 0 <= strength <= 1):
+            raise ValueError("invalid candidate settings")
+        ids.add(ident)
+    viewports, mode, sigma = value.get("viewports"), value.get("mode"), value.get("signal_sigma")
+    if (not isinstance(viewports, list) or len(viewports) != 4
+            or any(not isinstance(slot, str) or (slot != "original" and slot not in ids) for slot in viewports)
+            or mode not in MODES or isinstance(sigma, bool)
+            or not isinstance(sigma, (int, float)) or not math.isfinite(sigma) or not 0.5 <= sigma <= 4.0):
+        raise ValueError("invalid viewport or mask settings")
+    return value
 
 
 class SettingsDialog(QDialog):
@@ -66,6 +98,15 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._strength_uid = None
         self._strength_applied = None
+        self._restoring = True
+        self._tool_status = self.session.ws.tool_status()
+        self._settings_error = ""
+        try:
+            saved = settings.load(strict=True).get("comparison")
+            self._comparison = _validate_comparison(saved) if saved is not None else self._default_comparison()
+        except (OSError, ValueError) as e:
+            self._settings_error = f"Could not restore comparison settings: {e}. Default candidates are unchecked."
+            self._comparison = self._default_comparison(enable_defaults=False)
         self.setWindowTitle(f"AstroLab {__version__} - background extraction comparison")
         self.resize(1700, 1000)
         self.grid = CompareGrid(session)
@@ -82,13 +123,47 @@ class MainWindow(QMainWindow):
         session.busy.connect(self._experiment_busy)
         session.imageChanged.connect(self._on_image)
         session.masksChanged.connect(self._update_mask_summary)
+        session.masksChanged.connect(self._save_comparison)
         session.candidatesChanged.connect(self._refresh_list)
         session.candidateUpdated.connect(lambda _: self._show_metrics())
         self.grid.selectionChanged.connect(lambda _: self._show_metrics())
+        self.grid.assignmentChanged.connect(self._save_comparison)
+        self.grid.modeChanged.connect(self._sync_mode_actions)
+        self.grid.modeChanged.connect(self._save_comparison)
         self.grid.hovered.connect(lambda x, y: self.coord_label.setText(f"x {x:.0f}  y {y:.0f}"))
         self.grid.regionFinished.connect(self._region_finished)
         self.setAcceptDrops(True)
+        QApplication.instance().installEventFilter(self)
+        self._restore_comparison()
+        self._restoring = False
         self._update_experiment_controls()
+        if self._settings_error:
+            self.session.message.emit(self._settings_error)
+
+    def eventFilter(self, obj, event):
+        if obj is self and event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
+            self.grid.set_show_original(False)
+        if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+                and event.key() == Qt.Key.Key_B and isinstance(obj, QWidget) and obj.window() is self):
+            if event.type() == QEvent.Type.KeyRelease and self.grid.show_original:
+                if not event.isAutoRepeat():
+                    self.grid.set_show_original(False)
+                return True
+            focus = QApplication.focusWidget()
+            if (isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox))
+                    or (isinstance(focus, QComboBox) and focus.isEditable())):
+                return False
+            if event.modifiers() != Qt.KeyboardModifier.NoModifier or self.grid.mode != "corrected":
+                return False
+            if not event.isAutoRepeat():
+                self.grid.set_show_original(event.type() == QEvent.Type.KeyPress)
+            return True
+        return super().eventFilter(obj, event)
+
+    def closeEvent(self, event):
+        QApplication.instance().removeEventFilter(self)
+        self.grid.set_show_original(False)
+        super().closeEvent(event)
 
     # --------------------------------------------------------------- layout
     def _build_docks(self):
@@ -96,6 +171,7 @@ class MainWindow(QMainWindow):
         lay = QVBoxLayout(left)
         self.list = QListWidget()
         self.list.itemSelectionChanged.connect(self._show_metrics)
+        self.list.itemChanged.connect(self._candidate_checked)
         self.list.itemDoubleClicked.connect(lambda it: self.grid.assign_selected(it.data(Qt.ItemDataRole.UserRole)))
         lay.addWidget(self.list, 1)
         for buttons in ((("Run all", self.run_all), ("Run", self.run_selected), ("Cancel", self.cancel_selected)),
@@ -107,7 +183,7 @@ class MainWindow(QMainWindow):
                 b.clicked.connect(lambda _=False, fn=fn: fn())
                 row.addWidget(b)
             lay.addLayout(row)
-        hint = QLabel("Double-click: show in the selected tile")
+        hint = QLabel("Check candidates to run; double-click to show in the selected tile. Hold B for original.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color:#888")
         lay.addWidget(hint)
@@ -216,6 +292,7 @@ class MainWindow(QMainWindow):
 
         m = mb.addMenu("&View")
         group = QActionGroup(self)
+        self.mode_actions = {}
         for i, mode in enumerate(MODES):
             a = QAction(MODE_LABELS[mode], self)
             a.setCheckable(True)
@@ -224,11 +301,15 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _=False, mo=mode: self.grid.set_mode(mo))
             group.addAction(a)
             m.addAction(a)
+            self.mode_actions[mode] = a
         m.addSeparator()
         self._act(m, "Fit", lambda: self.grid.zoom_to(None), "Ctrl+0")
         self._act(m, "100 %", lambda: self.grid.zoom_to(1.0), "Ctrl+1")
         self._act(m, "Synchronized zoom", self.grid.set_sync, "L", checkable=True, checked=True)
         self._act(m, "Focus selected tile", self.grid.set_focus, "F", checkable=True)
+
+    def _sync_mode_actions(self):
+        self.mode_actions[self.grid.mode].setChecked(True)
 
     @staticmethod
     def _add_choices():
@@ -249,6 +330,67 @@ class MainWindow(QMainWindow):
              "AstroLab reference (poly 2)"),
         ]
 
+    def _default_comparison(self, enable_defaults=True):
+        status = self._tool_status
+        defaults = [(tool, params) for tool, params, _ in
+                    default_candidates(status["siril"][0], status["siril"][2])]
+        candidates = []
+        for _, tool, params, label in self._add_choices():
+            enabled = enable_defaults and status[tool][0] and (tool, params) in defaults
+            candidates.append({"id": uuid.uuid4().hex, "tool": tool, "params": dict(params),
+                               "label": label, "enabled": enabled, "strength": 1.0})
+        ids = [c["id"] for c in candidates if c["enabled"]][:3]
+        viewports = (["original"] + ids + ["original"] * 4)[:4]
+        return {"version": 1, "candidates": candidates, "viewports": viewports,
+                "mode": "corrected", "signal_sigma": 2.0}
+
+    def _restore_comparison(self):
+        ws = self.session.ws
+        self._restoring = True
+        try:
+            with ws.lock:
+                ws.candidates = []
+                ws.mask_params = replace(ws.mask_params, signal_sigma=self._comparison["signal_sigma"])
+                for entry in self._comparison["candidates"]:
+                    c = ws.add_candidate(entry["tool"], entry["params"], entry["label"])
+                    c.settings_id = entry["id"]
+                    c.enabled = entry["enabled"]
+                    c.strength = entry["strength"]
+            self.grid.refresh_candidates()
+            keys = {c.settings_id: c.uid for c in ws.candidates}
+            for tile, ident in zip(self.grid.tiles, self._comparison["viewports"]):
+                tile.assign(keys.get(ident, 0))
+            self.grid.set_mode(self._comparison["mode"])
+            self._refresh_list()
+            self.sensitivity_slider.setValue(round(ws.mask_params.signal_sigma * 10))
+        finally:
+            self._restoring = False
+
+    def _save_comparison(self, *_):
+        if self._restoring:
+            return
+        ws = self.session.ws
+        candidates = [c for c in ws.candidates if c.tool != "import"]
+        keys = {c.uid: c.settings_id for c in candidates}
+        self._comparison = {
+            "version": 1,
+            "candidates": [{"id": c.settings_id, "tool": c.tool, "params": dict(c.params), "label": c.label,
+                            "enabled": c.enabled, "strength": c.strength} for c in candidates],
+            "viewports": [keys.get(tile.view.key, "original") for tile in self.grid.tiles],
+            "mode": self.grid.mode,
+            "signal_sigma": ws.mask_params.signal_sigma,
+        }
+        try:
+            settings.set_comparison(self._comparison)
+        except (OSError, TypeError, ValueError) as e:
+            self.session.message.emit(f"Could not save comparison settings: {e}")
+
+    def _candidate_checked(self, item):
+        c = next((c for c in self.session.ws.candidates if c.uid == item.data(Qt.ItemDataRole.UserRole)), None)
+        if c is not None and c.tool != "import":
+            c.enabled = item.checkState() == Qt.CheckState.Checked
+            self._save_comparison()
+
     # ---------------------------------------------------------------- slots
     def open_image(self):
         p, _ = QFileDialog.getOpenFileName(self, "Open linear image", "", "Images (*.fit *.fits *.fts *.tif *.tiff)")
@@ -266,19 +408,15 @@ class MainWindow(QMainWindow):
 
     def _on_image(self):
         ws = self.session.ws
-        self.sensitivity_slider.setValue(round(ws.mask_params.signal_sigma * 10))
-        status = ws.tool_status()
-        added = 0
-        for tool, params, label in default_candidates(status["siril"][0], status["siril"][2]):
-            if status[tool][0]:
-                ws.add_candidate(tool, params, label)
-                added += 1
-        missing = [TOOL_LABELS[t] for t in ("siril", "graxpert") if not status[t][0]]
+        self._tool_status = ws.tool_status()
+        self._restore_comparison()
+        selected = sum(c.enabled for c in ws.candidates)
+        missing = [TOOL_LABELS[t] for t in ("siril", "graxpert") if not self._tool_status[t][0]]
         extra = f"  Not available: {', '.join(missing)} (install tools/models; see File > Tool locations)." if missing else ""
         warn = ("  Warning: " + "; ".join(ws.masks.warnings)) if ws.masks.warnings else ""
-        self.session.message.emit(f"Loaded {ws.name}. Press Ctrl+R to run {added} candidates.{extra}{warn}")
-        self.grid.assign_defaults()
+        self.session.message.emit(f"Loaded {ws.name}. Running {selected} checked candidates.{extra}{warn}")
         self.setWindowTitle(f"AstroLab {__version__} - {ws.name}")
+        self.session.run_all()
 
     def _refresh_list(self):
         keep = self._selected_uid()
@@ -287,9 +425,14 @@ class MainWindow(QMainWindow):
         for c in self.session.ws.candidates:
             it = QListWidgetItem(f"{c.label}  -  {c.status}" + (f"  ({c.runtime_s:.0f} s)" if c.ok else ""))
             it.setData(Qt.ItemDataRole.UserRole, c.uid)
+            if c.tool != "import":
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                it.setCheckState(Qt.CheckState.Checked if c.enabled else Qt.CheckState.Unchecked)
             it.setForeground(QColor(STATUS_COLOURS.get(c.status, "#ccc")))
             if c.error:
                 it.setToolTip(c.error)
+            elif c.tool in self._tool_status and not self._tool_status[c.tool][0]:
+                it.setToolTip(self._tool_status[c.tool][1])
             self.list.addItem(it)
             if c.uid == keep:
                 it.setSelected(True)
@@ -356,6 +499,7 @@ class MainWindow(QMainWindow):
         c = self._selected()
         if c is not None and c.tool != "import" and c.status != "running":
             self.session.run_with_strength(c, self.strength_slider.value() / 100)
+            self._save_comparison()
 
     def _pick_candidate(self, uid):
         for i in range(self.list.count()):
@@ -363,11 +507,15 @@ class MainWindow(QMainWindow):
                 self.list.setCurrentRow(i)
 
     def add_candidate(self, tool, params, label):
-        if self.session.ws.input is not None:
-            self.session.ws.add_candidate(tool, dict(params), label)
+        self.session.ws.add_candidate(tool, dict(params), label)
+        self.grid.refresh_candidates()
+        self._save_comparison()
 
     def run_all(self):
         if self.session.ws.input is not None:
+            if not any(c.enabled for c in self.session.ws.candidates):
+                self.session.message.emit("No candidates are checked.")
+                return
             self.session.run_all()
 
     def run_selected(self):
@@ -381,16 +529,23 @@ class MainWindow(QMainWindow):
     def cancel_selected(self):
         c = self._selected()
         if c:
-            self.session.ws.cancel(c)
+            self.session.cancel(c)
 
     def remove_selected(self):
         c = self._selected()
         if c:
+            if c.status == "running":
+                self.session.message.emit(f"Wait for {c.label} to finish before removing it.")
+                return
             self.session.ws.remove_candidate(c)
+            self._save_comparison()
 
     def edit_selected(self):
         c = self._selected()
         if c is None or c.tool == "import":
+            return
+        if c.status == "running":
+            self.session.message.emit(f"Wait for {c.label} to finish before editing it.")
             return
         d = ParamDialog(f"Parameters: {c.label}", c.tool, {"label": c.label, **c.params}, self)
         if d.exec():
@@ -399,6 +554,7 @@ class MainWindow(QMainWindow):
             c.params.update(vals)
             c.status = "pending"
             self.session.ws.emit("candidates", None)
+            self._save_comparison()
 
     def inject_selected(self):
         if self._busy:
@@ -447,6 +603,8 @@ class MainWindow(QMainWindow):
                     settings.set_tool_path(name, e.text())
             ws.siril = SirilAdapter(d.edits["siril"].text() or None)
             ws.graxpert = GraXpertAdapter(d.edits["graxpert"].text() or None)
+            self._tool_status = ws.tool_status()
+            self._refresh_list()
             self.session.message.emit("Tool locations saved.")
 
     def _region_finished(self, kind, pts):

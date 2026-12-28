@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 
 _ENV = {"siril": "ASTROLAB_SIRIL", "graxpert": "ASTROLAB_GRAXPERT"}
 
@@ -14,19 +15,32 @@ def path() -> str:
     return os.path.join(base, "AstroLab", "settings.json")
 
 
-def load() -> dict:
+def load(*, strict: bool = False) -> dict:
     try:
         with open(path(), encoding="utf-8") as fh:
-            return json.load(fh)
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            raise ValueError("settings must be a JSON object")
+        return data
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
+        if strict:
+            raise
         return {}
 
 
 def save(data: dict) -> None:
     p = path()
     os.makedirs(os.path.dirname(p), exist_ok=True)
-    with open(p, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
+    fd, temporary = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=os.path.dirname(p))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, allow_nan=False)
+        os.replace(temporary, p)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def tool_path(name: str) -> str | None:
@@ -40,4 +54,10 @@ def tool_path(name: str) -> str | None:
 def set_tool_path(name: str, value: str) -> None:
     d = load()
     d.setdefault("tools", {})[name] = value
+    save(d)
+
+
+def set_comparison(value: dict) -> None:
+    d = load(strict=True)
+    d["comparison"] = value
     save(d)

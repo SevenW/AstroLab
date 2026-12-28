@@ -2,6 +2,7 @@
 # Copyright (C) 2026 AstroLab contributors
 import os
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -9,9 +10,13 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QEvent, Qt  # noqa: E402
+from PySide6.QtGui import QKeyEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
 
-from astrolab import display, synth  # noqa: E402
+from astrolab import display, settings, synth  # noqa: E402
+from astrolab.adapters.base import ToolError  # noqa: E402
 from astrolab.ui.mainwindow import MainWindow  # noqa: E402
 from astrolab.ui.session import MODES, UiSession  # noqa: E402
 
@@ -54,6 +59,237 @@ class UiSmoke(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(["test"])
 
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for p in (patch.object(settings, "path", return_value=os.path.join(tmp.name, "settings.json")),
+                  patch("astrolab.adapters.siril.SirilAdapter.available", return_value=(False, "disabled")),
+                  patch("astrolab.adapters.graxpert.GraXpertAdapter.available", return_value=(False, "disabled"))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_hold_b_shows_original_only_in_corrected_view(self):
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        self.app.processEvents()
+        tile = w.grid.tiles[1].view
+        original_key = tile.key
+        self.assertNotEqual(original_key, 0)
+        tile.setFocus()
+        self.app.processEvents()
+        QTest.keyPress(tile, Qt.Key.Key_B)
+        self.assertTrue(w.grid.show_original)
+        self.assertTrue(all(t.view.display_key() == 0 for t in w.grid.tiles))
+        repeat = QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_B, Qt.KeyboardModifier.NoModifier, "b", True)
+        self.app.sendEvent(tile, repeat)
+        self.assertTrue(w.grid.show_original)
+        QTest.keyRelease(tile, Qt.Key.Key_B)
+        self.assertFalse(w.grid.show_original)
+        self.assertEqual(tile.key, original_key)
+        combo = w.grid.tiles[1].combo
+        combo.setFocus()
+        QTest.keyPress(combo, Qt.Key.Key_B)
+        self.assertTrue(w.grid.show_original)
+        QTest.keyRelease(combo, Qt.Key.Key_B)
+        self.assertFalse(w.grid.show_original)
+        tile.setFocus()
+        QTest.keyPress(tile, Qt.Key.Key_B)
+        self.app.sendEvent(w, QEvent(QEvent.Type.WindowDeactivate))
+        self.assertFalse(w.grid.show_original)
+        QTest.keyRelease(tile, Qt.Key.Key_B)
+        w.grid.set_mode("model")
+        QTest.keyPress(tile, Qt.Key.Key_B)
+        self.assertFalse(w.grid.show_original)
+        QTest.keyRelease(tile, Qt.Key.Key_B)
+        w.grid.set_mode("corrected")
+        editor = QLineEdit(w)
+        editor.show()
+        editor.setFocus()
+        self.app.processEvents()
+        QTest.keyClick(editor, Qt.Key.Key_B)
+        self.assertEqual(editor.text(), "b")
+        self.assertFalse(w.grid.show_original)
+        w.close()
+        s.pool.shutdown(wait=True)
+
+    def test_comparison_settings_restore_and_auto_run_checked_candidates(self):
+        settings.save({"tools": {"siril": "unchanged"}})
+        img = synth.make_field((180, 240), stars=10).image
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        self.app.processEvents()
+        self.assertEqual(w.list.count(), len(w._add_choices()))
+        poly = next(c for c in s.ws.candidates
+                    if c.tool == "reference" and c.params["method"] == "poly")
+        for i in range(w.list.count()):
+            item = w.list.item(i)
+            item.setCheckState(Qt.CheckState.Checked if item.data(Qt.ItemDataRole.UserRole) == poly.uid
+                               else Qt.CheckState.Unchecked)
+        w._pick_candidate(poly.uid)
+        with patch("astrolab.ui.mainwindow.ParamDialog") as dialog:
+            dialog.return_value.exec.return_value = 1
+            dialog.return_value.values.return_value = {"label": "Faint sky poly", "degree": 3}
+            w.edit_selected()
+        w.grid.select(1)
+        w.grid.assign_selected(poly.uid)
+        ident = poly.settings_id
+        with patch.object(s.ws, "_dispatch", wraps=s.ws._dispatch) as dispatch:
+            s.open_array(img)
+            self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0
+                                 and any(c.ok for c in s.ws.candidates)))
+            poly = next(c for c in s.ws.candidates if c.settings_id == ident)
+            self.assertTrue(poly.ok, poly.error)
+            self.assertEqual(dispatch.call_count, 1)
+            self.assertTrue(all(c.status == "pending" for c in s.ws.candidates if not c.enabled))
+            w._pick_candidate(poly.uid)
+            w.strength_slider.setValue(40)
+            w.strength_button.click()
+            self.assertTrue(pump(self.app, lambda: poly.ok and poly.strength == 0.4 and s._jobs == 0))
+            w.sensitivity_slider.setValue(15)
+            w.mask_button.click()
+            self.assertTrue(pump(self.app, lambda: s.ws.mask_params.signal_sigma == 1.5 and s._jobs == 0))
+        w.grid.set_mode("model")
+        self.assertEqual(settings.load()["tools"]["siril"], "unchanged")
+        w.close()
+        s.pool.shutdown(wait=True)
+
+        s2 = UiSession()
+        w2 = MainWindow(s2)
+        w2.show()
+        self.app.processEvents()
+        restored = next(c for c in s2.ws.candidates if c.settings_id == ident)
+        self.assertEqual(restored.label, "Faint sky poly")
+        self.assertEqual(restored.params["degree"], 3)
+        self.assertEqual(restored.strength, 0.4)
+        self.assertEqual(sum(c.enabled for c in s2.ws.candidates), 1)
+        self.assertEqual(w2.grid.tiles[1].view.key, restored.uid)
+        self.assertEqual(w2.grid.mode, "model")
+        self.assertTrue(w2.mode_actions["model"].isChecked())
+        self.assertEqual(s2.ws.mask_params.signal_sigma, 1.5)
+        with patch.object(s2.ws, "_dispatch", wraps=s2.ws._dispatch) as dispatch:
+            s2.open_array(img)
+            self.assertTrue(pump(self.app, lambda: s2.ws.input is not None and s2._jobs == 0
+                                 and any(c.ok for c in s2.ws.candidates)))
+            restored = next(c for c in s2.ws.candidates if c.settings_id == ident)
+            self.assertTrue(restored.ok, restored.error)
+            self.assertEqual(w2.grid.tiles[1].view.key, restored.uid)
+            self.assertEqual(dispatch.call_count, 1)
+            self.assertTrue(all(c.status == "pending" for c in s2.ws.candidates if not c.enabled))
+        w2.close()
+        s2.pool.shutdown(wait=True)
+
+    def test_invalid_settings_are_reported_without_overwriting_bad_json(self):
+        with open(settings.path(), "w", encoding="utf-8") as fh:
+            fh.write("{broken")
+        s = UiSession()
+        messages = []
+        s.message.connect(messages.append)
+        w = MainWindow(s)
+        self.assertIn("Could not restore comparison settings", messages[-1])
+        self.assertFalse(any(c.enabled for c in s.ws.candidates))
+        w.list.item(0).setCheckState(Qt.CheckState.Checked)
+        self.assertIn("Could not save comparison settings", messages[-1])
+        with open(settings.path(), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "{broken")
+        w.close()
+        s.pool.shutdown(wait=True)
+
+    def test_invalid_comparison_uses_unchecked_defaults_and_preserves_tool_settings(self):
+        settings.save({"comparison": {"version": 99}, "tools": {"siril": "unchanged"}})
+        s = UiSession()
+        messages = []
+        s.message.connect(messages.append)
+        w = MainWindow(s)
+        self.assertIn("Could not restore comparison settings", messages[-1])
+        self.assertEqual(w.list.count(), len(w._add_choices()))
+        self.assertFalse(any(c.enabled for c in s.ws.candidates))
+        w.list.item(0).setCheckState(Qt.CheckState.Checked)
+        self.assertEqual(settings.load()["tools"]["siril"], "unchanged")
+        self.assertEqual(settings.load()["comparison"]["version"], 1)
+        w.close()
+        s.pool.shutdown(wait=True)
+
+    def test_open_is_blocked_while_jobs_are_active(self):
+        s = UiSession()
+        messages = []
+        s.message.connect(messages.append)
+        s._jobs = 1
+        with patch.object(s, "submit") as submit:
+            s.open_array(synth.make_field((64, 64), stars=1).image)
+            submit.assert_not_called()
+        self.assertIn("Wait for current jobs", messages[-1])
+        s._jobs = 0
+        s.pool.shutdown(wait=True)
+
+    def test_cancel_candidate_queued_for_execution(self):
+        s = UiSession()
+        s.ws.input = np.zeros((1, 16, 16), dtype=np.float32)
+        c = s.ws.add_candidate("reference", {"method": "poly"})
+        release = threading.Event()
+        for _ in range(3):
+            s.pool.submit(release.wait)
+        try:
+            s.run(c)
+            self.assertEqual(c.status, "running")
+            s.cancel(c)
+            self.assertEqual(c.status, "cancelled")
+            self.assertEqual(s._jobs, 0)
+        finally:
+            release.set()
+            s.pool.shutdown(wait=True)
+
+    def test_candidate_cancelled_before_worker_starts_is_not_dispatched(self):
+        s = UiSession()
+        s.ws.set_image(synth.make_field((64, 64), stars=1).image)
+        c = s.ws.add_candidate("reference", {"method": "poly"})
+        cancel = threading.Event()
+        cancel.set()
+        with patch.object(s.ws, "_dispatch") as dispatch:
+            s.ws.run(c, cancel)
+            dispatch.assert_not_called()
+        self.assertEqual(c.status, "cancelled")
+        s.pool.shutdown(wait=True)
+
+    def test_unavailable_selection_fails_visibly_and_empty_selection_runs_nothing(self):
+        s = UiSession()
+        w = MainWindow(s)
+        for i in range(w.list.count()):
+            c = s.ws.candidates[i]
+            w.list.item(i).setCheckState(Qt.CheckState.Checked if c.tool == "siril"
+                                         and c.params.get("interp") == "rbf" else Qt.CheckState.Unchecked)
+        chosen = next(c for c in s.ws.candidates if c.enabled)
+        s.run(chosen)
+        self.assertEqual(chosen.status, "pending")
+        img = synth.make_field((180, 240), stars=10).image
+        with patch.object(s.ws.siril, "run", side_effect=ToolError("Siril unavailable")), \
+             patch.object(s.ws, "_dispatch", wraps=s.ws._dispatch) as dispatch:
+            s.open_array(img)
+            self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+            chosen = next(c for c in s.ws.candidates if c.enabled)
+            self.assertEqual(chosen.status, "failed")
+            self.assertIn("Siril unavailable", chosen.error)
+            self.assertEqual(dispatch.call_count, 1)
+            self.assertTrue(all(c.status == "pending" for c in s.ws.candidates if not c.enabled))
+            for i in range(w.list.count()):
+                w.list.item(i).setCheckState(Qt.CheckState.Unchecked)
+            dispatch.reset_mock()
+            s.open_array(img, "second")
+            self.assertTrue(pump(self.app, lambda: s.ws.name == "second" and s._jobs == 0))
+            self.assertEqual(dispatch.call_count, 0)
+        w.close()
+        s.pool.shutdown(wait=True)
+
+    def test_stale_original_preview_is_not_restored_after_image_change(self):
+        s = UiSession()
+        s._generation = 2
+        key = (0, "corrected")
+        s._building.add((1, key))
+        s._built(key, 1, object())
+        self.assertNotIn(key, s.sources)
+        s.pool.shutdown(wait=True)
+
     def test_experiment_controls_update_mask_and_selected_result(self):
         s = UiSession()
         w = MainWindow(s)
@@ -61,11 +297,10 @@ class UiSmoke(unittest.TestCase):
         with patch.object(s.ws.siril, "available", return_value=(False, "disabled")), \
              patch.object(s.ws.graxpert, "available", return_value=(False, "disabled")):
             s.open_array(synth.make_field((180, 240), stars=20).image)
-            self.assertTrue(pump(self.app, lambda: len(s.ws.candidates) == 2 and s._jobs == 0))
-        c = next(c for c in s.ws.candidates if c.tool == "reference")
+            self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0
+                                 and any(c.ok for c in s.ws.candidates)))
+        c = next(c for c in s.ws.candidates if c.tool == "reference" and c.enabled)
         w._pick_candidate(c.uid)
-        s.run(c)
-        self.assertTrue(pump(self.app, lambda: c.ok and s._jobs == 0))
         full = c.output.copy()
         w.strength_slider.setValue(50)
         w.strength_button.click()
@@ -98,12 +333,13 @@ class UiSmoke(unittest.TestCase):
         with patch.object(s.ws.siril, "available", return_value=(False, "disabled for UI test")), \
              patch.object(s.ws.graxpert, "available", return_value=(False, "disabled for UI test")):
             s.open_demo()
-            self.assertTrue(pump(app, lambda: s.ws.input is not None and s.ws.candidates))
+            self.assertTrue(pump(app, lambda: s.ws.input is not None and s._jobs == 0
+                                 and any(c.ok for c in s.ws.candidates)))
         self.assertGreaterEqual(len(s.ws.candidates), 1)
         s.ws.add_candidate("reference", dict(method="poly", degree=2, use_mask=True), "ref poly")
         s.ws.add_candidate("reference", dict(method="rbf", use_mask=False, grid=24, smoothing=0.0), "ref naive rbf")
         s.run_all()
-        self.assertTrue(pump(app, lambda: all(c.status == "done" for c in s.ws.candidates), 180),
+        self.assertTrue(pump(app, lambda: all(c.status == "done" for c in s.ws.candidates if c.enabled), 180),
                         [(c.label, c.status, c.error) for c in s.ws.candidates])
         w.grid.assign_defaults()
         out = os.path.join(tempfile.gettempdir(), "astrolab_ui")
@@ -112,10 +348,11 @@ class UiSmoke(unittest.TestCase):
         H, W = s.ws.input.shape[1:]
         w.grid.regionFinished.emit("protect", [(0.35 * W, 0.25 * H), (0.78 * W, 0.25 * H), (0.78 * W, 0.65 * H), (0.35 * W, 0.65 * H)])
         self.assertTrue(pump(app, lambda: s.ws.masks.signal.any() and len(s.ws.regions) == 1 and s._jobs == 0))
-        self.assertTrue(pump(app, lambda: all(c.report is not None for c in s.ws.candidates)))
-        for c in s.ws.candidates:
+        self.assertTrue(pump(app, lambda: all(c.report is not None for c in s.ws.candidates if c.enabled)))
+        for c in (c for c in s.ws.candidates if c.enabled):
             s.run_injection(c)
-        self.assertTrue(pump(app, lambda: all("injection" in c.report.values for c in s.ws.candidates), 120))
+        self.assertTrue(pump(app, lambda: all("injection" in c.report.values
+                                             for c in s.ws.candidates if c.enabled), 120))
         for mode in MODES:
             w.grid.set_mode(mode)
             keys = [t.view.key for t in w.grid.tiles]
@@ -141,6 +378,7 @@ class UiSmoke(unittest.TestCase):
         app.processEvents()
         self.assertIn("Signal loss", w.metrics.toPlainText())
         w.close()
+        s.pool.shutdown(wait=True)
 
 
 if __name__ == "__main__":

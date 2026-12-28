@@ -115,15 +115,16 @@ class TileView(QWidget):
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Open an image (Ctrl+O)")
             p.end()
             return
-        src = self.session.source(self.key, self.mode)
+        key = self.display_key()
+        src = self.session.source(key, self.mode)
         if src is not None:
             self._draw_source(p, src)
         else:
             p.setPen(QColor(120, 120, 120))
-            c = self.grid.candidate(self.key)
-            if self.key == INPUT and self.mode != "corrected":
+            c = self.grid.candidate(key)
+            if key == INPUT and self.mode != "corrected":
                 msg = "the original has no background model"
-            elif self.key == INPUT or (c and c.ok):
+            elif key == INPUT or (c and c.ok):
                 msg = "preparing ..."
             else:
                 msg = c.error.splitlines()[0] if c and c.error else "no result yet"
@@ -131,7 +132,7 @@ class TileView(QWidget):
         if self.grid.show_masks:
             self._draw_masks(p)
         self._draw_regions(p)
-        self._draw_labels(p)
+        self._draw_labels(p, key)
         if self.selected:
             p.setPen(QPen(QColor(74, 163, 255), 3))
             p.drawRect(self.rect().adjusted(1, 1, -2, -2))
@@ -181,9 +182,12 @@ class TileView(QWidget):
             for a in pts:
                 p.drawEllipse(a, 3, 3)
 
-    def _draw_labels(self, p: QPainter):
-        c = self.grid.candidate(self.key)
-        name = "Original" if self.key == INPUT else (c.label if c else "-")
+    def display_key(self):
+        return INPUT if self.grid.show_original and self.mode == "corrected" else self.key
+
+    def _draw_labels(self, p: QPainter, key: int):
+        c = self.grid.candidate(key)
+        name = "Original" if key == INPUT else (c.label if c else "-")
         f = QFont(self.font())
         f.setPointSizeF(max(8.0, min(10.5, self.width() / 45)))
         p.setFont(f)
@@ -310,6 +314,9 @@ class Tile(QFrame):
     def _chosen(self, _):
         self.view.key = self.combo.currentData()
         self.view.update()
+        self.grid.assignmentChanged.emit()
+        if self.index == self.grid.selected:
+            self.grid.selectionChanged.emit(self.index)
 
     def assign(self, key: int):
         i = self.combo.findData(key)
@@ -322,6 +329,8 @@ class Tile(QFrame):
 class CompareGrid(QWidget):
     """2x2 grid (any slot can show any candidate); focus mode shows only the selected tile."""
     selectionChanged = Signal(int)
+    assignmentChanged = Signal()
+    modeChanged = Signal()
     regionFinished = Signal(str, list)
     hovered = Signal(float, float)
 
@@ -332,6 +341,7 @@ class CompareGrid(QWidget):
         self.sync = True
         self._own: dict[int, ViewState] = {}
         self.mode = "corrected"
+        self.show_original = False
         self.show_masks = False
         self.drawing: str | None = None
         self.drawing_points: list = []
@@ -396,9 +406,16 @@ class CompareGrid(QWidget):
     # ------------------------------------------------------------ actions
     def set_mode(self, mode: str):
         self.mode = mode
+        if mode != "corrected":
+            self.show_original = False
         for t in self.tiles:
             t.view.mode = mode
             t.view.update()
+        self.modeChanged.emit()
+
+    def set_show_original(self, on: bool):
+        self.show_original = on and self.mode == "corrected"
+        self.update_all()
 
     def set_show_masks(self, on: bool):
         self.show_masks = on
@@ -416,10 +433,11 @@ class CompareGrid(QWidget):
 
     def assign_selected(self, key: int):
         self.tiles[self.selected].assign(key)
+        self.assignmentChanged.emit()
         self.selectionChanged.emit(self.selected)
 
     def assign_defaults(self):
-        keys = [INPUT] + [c.uid for c in self.session.ws.candidates if c.ok][:3]
+        keys = [INPUT] + [c.uid for c in self.session.ws.candidates if c.enabled][:3]
         for t, k in zip(self.tiles, keys + [INPUT] * (4 - len(keys))):
             t.assign(k)
 
