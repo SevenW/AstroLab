@@ -13,6 +13,9 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpin
 CHOICES = {"interp": ["rbf", "poly"], "mode": ["subtract", "divide"],
            ("graxpert", "method"): ["ai", "rbf", "splines", "kriging"],
            ("reference", "method"): ["rbf", "poly"], ("reference", "correction"): ["subtract", "divide"]}
+LABELS = {("nox", "auto"): "auto-calculate (sets the two below)", ("nox", "rejection"): "signal rejection (%)",
+          ("nox", "automask"): "PSF auto-masking"}
+RANGES = {("nox", "stiffness"): (1.0, 4.0), ("nox", "rejection"): (0, 100)}
 PALETTE = [QColor(80, 170, 255), QColor(255, 170, 60), QColor(110, 220, 130), QColor(240, 90, 120),
            QColor(190, 130, 255), QColor(70, 220, 220), QColor(230, 220, 90), QColor(200, 200, 200)]
 
@@ -31,7 +34,7 @@ class ParamDialog(QDialog):
                 continue                                   # fixed by the candidate type
             w = self._widget(key, val)
             self.widgets[key] = (w, val)
-            form.addRow(key.replace("_", " "), w)
+            form.addRow(LABELS.get((tool, key), key.replace("_", " ")), w)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -39,6 +42,7 @@ class ParamDialog(QDialog):
 
     def _widget(self, key, val):
         choices = CHOICES.get((self.tool, key)) or CHOICES.get(key)
+        lo, hi = RANGES.get((self.tool, key), (-1_000_000, 1_000_000))
         if isinstance(val, bool):
             w = QCheckBox()
             w.setChecked(val)
@@ -48,12 +52,12 @@ class ParamDialog(QDialog):
             w.setCurrentText(str(val))
         elif isinstance(val, int):
             w = QSpinBox()
-            w.setRange(-1_000_000, 1_000_000)
+            w.setRange(int(lo), int(hi))
             w.setValue(val)
         elif isinstance(val, float):
             w = QDoubleSpinBox()
             w.setDecimals(4)
-            w.setRange(-1e6, 1e6)
+            w.setRange(lo, hi)
             w.setSingleStep(0.1 if abs(val) >= 0.1 else 0.01)
             w.setValue(val)
         else:

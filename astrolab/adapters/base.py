@@ -120,25 +120,29 @@ def match_orientation(inp: np.ndarray, out: np.ndarray):
     """Validate that ``out`` shows the same sky as ``inp``; undo a vertical/horizontal flip some
     tools introduce.  Returns (out, note, fix) where ``fix`` applies the same correction to another
     array (for example the tool's own background model).  Raises ToolError if the shapes differ or
-    nothing correlates."""
+    nothing correlates.
+
+    The best orientation is accepted at a correlation of 0.9, or from 0.6 when it beats every other
+    orientation by 0.4: strong but legitimate changes (stars brightened by a sharpener in a dense
+    field, 0.87 against 0.00) lower the correlation without making the orientation ambiguous."""
     if out.shape != inp.shape:
         raise ToolError(f"output shape {out.shape} differs from input {inp.shape}")
     f = max(1, min(inp.shape[1:]) // 256)
     ref = _luma(inp, f).ravel()
     ref = ref - ref.mean()
-    best, best_r = None, -1.0
+    scored = []
     for name, fn in (("as is", lambda a: a), ("flipped vertically", lambda a: a[:, ::-1]),
                      ("flipped horizontally", lambda a: a[:, :, ::-1]),
                      ("rotated 180", lambda a: a[:, ::-1, ::-1])):
         cand = _luma(np.ascontiguousarray(fn(out)), f).ravel()
         cand = cand - cand.mean()
         denom = np.linalg.norm(ref) * np.linalg.norm(cand)
-        r = float(ref @ cand / denom) if denom > 0 else 0.0
-        if r > best_r:
-            best, best_r = (name, fn), r
-    if best_r < 0.9:
+        r = float(ref @ cand / denom) if denom > 0 and np.isfinite(denom) else 0.0
+        scored.append((r if np.isfinite(r) else 0.0, name, fn))
+    scored.sort(key=lambda s: -s[0])
+    best_r, name, fn = scored[0]
+    if best_r < 0.9 and not (best_r >= 0.6 and best_r - scored[1][0] >= 0.4):
         raise ToolError(f"output does not match the input image (best correlation {best_r:.2f})")
-    name, fn = best
 
     def fix(a):
         return np.ascontiguousarray(fn(a))

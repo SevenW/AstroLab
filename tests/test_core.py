@@ -12,7 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 from astrolab import fileio, inject, masks as M, surface, synth, workflow
-from astrolab.adapters import graxpert, reference, siril
+from astrolab.adapters import graxpert, nox, reference, siril
 from astrolab.adapters.base import Cancelled, RunContext, RunResult, ToolError, match_orientation
 from astrolab.metrics import bge
 from astrolab.model import DIVIDE, derive_model
@@ -124,6 +124,19 @@ class Orientation(unittest.TestCase):
             match_orientation(f.image, other)
         with self.assertRaises(ToolError):
             match_orientation(f.image, f.image[:, :100])
+
+    def test_strong_change_with_unambiguous_orientation_accepted(self):
+        f = synth.make_field((200, 300), stars=60)
+        L = f.image.mean(0)
+        noise = np.random.default_rng(0).normal(0, (L - L.mean()).std(), f.image.shape[1:]).astype(np.float32)
+        changed = f.image + 0.75 * noise[None]         # correlation 0.80; the flips are below 0.07
+        out, note, _ = match_orientation(f.image, changed)
+        self.assertIs(out, changed)
+        self.assertEqual(note, "")
+        with self.assertRaises(ToolError):              # correlation 0.56
+            match_orientation(f.image, f.image + 1.5 * noise[None])
+        with self.assertRaises(ToolError):              # blank output (SyQon Prism on a 26 MP image)
+            match_orientation(f.image, np.full_like(f.image, 0.0375))
 
 
 class Metrics(unittest.TestCase):
@@ -734,6 +747,138 @@ class WorkspaceFlow(unittest.TestCase):
         self.assertTrue(c.ok, c.error)
         self.assertTrue(any("flipped" in w for w in c.warnings))
         self.assertEqual(c.model_source, "derived")
+
+
+class NoxBackground(unittest.TestCase):
+    class FakeSiril:
+        def __init__(self, version=(1, 4, 6)):
+            self._version, self.commands = version, []
+
+        def available(self):
+            return True, "siril"
+
+        def version(self):
+            return self._version
+
+        def run_lab(self, inp, header, commands, ctx, need=None, what="", must_change=False):
+            self.commands += commands
+            out = (inp - self.ramp + np.float32(0.001)).astype(np.float32)
+            return RunResult(out, version="Siril 1.4.6", log="log: VeraLux Nox 1.1.0: /s/VeraLux_Nox.py")
+
+    def test_spec_args_and_validation(self):
+        self.assertEqual(nox.NoxSpec().args(), ["--auto"])
+        self.assertEqual(nox.NoxSpec(auto=False, stiffness=3.25, rejection=20, automask=False).args(),
+                         ["--stiffness=3.25", "--aggression=20", "--no-automask"])
+        for bad in (dict(stiffness=0.5), dict(rejection=101)):
+            with self.assertRaises(ToolError):
+                nox.NoxSpec(**bad).validate()
+
+    def test_workspace_runs_nox_launcher_and_derives_model(self):
+        img = synth.make_field((120, 160), stars=10).image
+        ramp = np.linspace(0, 0.02, img.shape[-1], dtype=np.float32)[None, None, :]
+        fake = self.FakeSiril()
+        fake.ramp = ramp
+        ws = Workspace()
+        ws.siril = fake
+        ws.set_image(img + ramp)
+        with patch.object(nox, "locate", return_value="/s/VeraLux_Nox.py"):
+            self.assertEqual(ws.tool_status()["nox"], (True, "/s/VeraLux_Nox.py", None))
+            c = ws.add_candidate("nox", nox.spec_to_dict(nox.NoxSpec()), "VeraLux Nox")
+            ws.run(c)
+        self.assertTrue(c.ok, c.error)
+        launcher = os.path.join(os.path.dirname(nox.__file__), "..", "sirilscripts", "veralux_nox.py")
+        self.assertTrue(os.path.isfile(launcher))
+        self.assertEqual(fake.commands, [f"pyscript {siril._quote(os.path.abspath(launcher))} /s/VeraLux_Nox.py --auto"])
+        self.assertEqual(c.tool_version, "Siril 1.4.6, VeraLux_Nox.py 1.1.0")
+        self.assertEqual(c.model_source, "derived")
+        expected = M.downsample(np.broadcast_to(ramp, img.shape), ws.masks.factor) - np.float32(0.001)
+        np.testing.assert_allclose(c.model, expected, atol=1e-5)
+        self.assertTrue(any("whole image" in w for w in c.warnings))
+
+    def test_status_needs_script_and_python_capable_siril(self):
+        ws = Workspace()
+        ws.siril = self.FakeSiril()
+        with patch.object(nox, "locate", return_value=None):
+            ok, msg, _ = ws.tool_status()["nox"]
+            self.assertFalse(ok)
+            self.assertIn("VeraLux_Nox.py not found", msg)
+            ws.set_image(synth.make_field((96, 128), stars=10).image)
+            c = ws.add_candidate("nox", nox.spec_to_dict(nox.NoxSpec()), "VeraLux Nox")
+            ws.run(c)
+            self.assertEqual(c.status, "failed")
+            self.assertIn("not found", c.error)
+        ws.siril = self.FakeSiril((1, 3, 6))
+        with patch.object(nox, "locate", return_value="/s/VeraLux_Nox.py"):
+            ok, msg, _ = ws.tool_status()["nox"]
+        self.assertFalse(ok)
+        self.assertIn("1.4", msg)
+
+    def test_nox_launcher_runs_engine_without_window(self):
+        import contextlib
+        import types
+        from astrolab.sirilscripts import veralux_nox
+        fake = ("import numpy as np\nVERSION = '1.1.0'\nSEEN = {}\n"
+                "def parse_lst(path):\n"
+                "    with open(path) as fh:\n"
+                "        return [{'FWHMx': 2.0, 'FWHMy': 3.0}] if fh.read() == 'stars' else []\n"
+                "class NoxCore:\n"
+                "    normalize_input_img = staticmethod(lambda img: img.astype(np.float32))\n"
+                "    estimate_sky_noise = staticmethod(lambda ch: 0.01)\n"
+                "    remove_stars = staticmethod(lambda img, stars, sigma, scale=1.0: (img * 0 + 0.5, 0.02))\n"
+                "    @staticmethod\n"
+                "    def calculate_heuristics(img, star_mask=None, fwhm_val=3.0):\n"
+                "        SEEN['tune'] = (float(img.mean()), fwhm_val)\n"
+                "        return 2.26, 40.6\n"
+                "class NoxWorker:\n"
+                "    def run(self):\n"
+                "        SEEN['p'] = dict(self.p)\n"
+                "        SEEN['model'] = None if self.model_img is None else float(self.model_img.mean())\n"
+                "        self.progress.emit('Solving', 30)\n"
+                "        self.finished.emit(self.img - 0.1, None, 'REPORT')\n")
+        rgb = np.random.default_rng(1).random((3, 6, 8)).astype(np.float32) + 0.2
+        with tempfile.TemporaryDirectory() as d:
+            script = os.path.join(d, "VeraLux_Nox.py")
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(fake)
+            state = {}
+
+            class Iface:
+                def connect(self):
+                    pass
+
+                def image_lock(self):
+                    return contextlib.nullcontext()
+
+                def get_image_pixeldata(self):
+                    return state["img"].copy()
+
+                def set_image_pixeldata(self, a):
+                    state["out"] = a
+
+                def get_siril_wd(self):
+                    return d
+
+                def cmd(self, *a):
+                    state["cmds"].append(" ".join(a))
+                    if a[0] == "findstar":
+                        with open(os.path.join(d, a[1].split("=", 1)[1]), "w") as fh:
+                            fh.write("stars")
+            with patch.dict(sys.modules, {"sirilpy": types.SimpleNamespace(SirilInterface=Iface)}):
+                state.update(img=rgb, cmds=[])
+                self.assertEqual(veralux_nox.main([script, "--auto"]), 0)
+                seen = sys.modules["veralux_nox"].SEEN
+                self.assertEqual(state["cmds"], [f"findstar -out={veralux_nox.STAR_LIST}", "clearstar"])
+                self.assertFalse(os.path.exists(os.path.join(d, veralux_nox.STAR_LIST)))
+                self.assertEqual(state["out"].shape, (3, 6, 8))
+                np.testing.assert_allclose(state["out"], rgb - 0.1, rtol=1e-6)
+                self.assertEqual(seen["tune"], (0.5, 2.5))          # auto-tune on the star-free copy
+                self.assertEqual((seen["p"]["stiffness"], seen["p"]["aggression"], seen["model"]), (2.3, 41, 0.5))
+                state.update(img=rgb[1], cmds=[])
+                self.assertEqual(veralux_nox.main([script, "--stiffness=3", "--aggression=20", "--no-automask"]), 0)
+                seen = sys.modules["veralux_nox"].SEEN
+                self.assertEqual(state["out"].shape, (6, 8))
+                self.assertEqual((seen["p"]["stiffness"], seen["p"]["aggression"], seen["p"]["automask"],
+                                  seen["model"]), (3.0, 20.0, False, None))
 
 
 class WorkflowCore(unittest.TestCase):

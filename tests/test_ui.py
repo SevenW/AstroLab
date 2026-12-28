@@ -65,7 +65,8 @@ class UiSmoke(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         for p in (patch.object(settings, "path", return_value=os.path.join(tmp.name, "settings.json")),
                   patch("astrolab.adapters.siril.SirilAdapter.available", return_value=(False, "disabled")),
-                  patch("astrolab.adapters.graxpert.GraXpertAdapter.available", return_value=(False, "disabled"))):
+                  patch("astrolab.adapters.graxpert.GraXpertAdapter.available", return_value=(False, "disabled")),
+                  patch("astrolab.adapters.rcastro.RcAstroAdapter.available", return_value=(False, "disabled"))):
             p.start()
             self.addCleanup(p.stop)
 
@@ -425,7 +426,8 @@ class WorkflowUi(unittest.TestCase):
         self.tmp = tmp.name
         for p in (patch.object(settings, "path", return_value=os.path.join(tmp.name, "settings.json")),
                   patch("astrolab.adapters.siril.SirilAdapter.available", return_value=(False, "disabled")),
-                  patch("astrolab.adapters.graxpert.GraXpertAdapter.available", return_value=(False, "disabled"))):
+                  patch("astrolab.adapters.graxpert.GraXpertAdapter.available", return_value=(False, "disabled")),
+                  patch("astrolab.adapters.rcastro.RcAstroAdapter.available", return_value=(False, "disabled"))):
             p.start()
             self.addCleanup(p.stop)
         self.img = synth.make_field((160, 220), stars=10).image
@@ -507,6 +509,54 @@ class WorkflowUi(unittest.TestCase):
         w2 = MainWindow(s2)
         self.assertFalse(s2.auto_crop)
         self.assertFalse(w2.pages["crop"].auto_check.isChecked())
+        w2.close()
+        s2.pool.shutdown(wait=True)
+
+    def test_deconvolution_lab_compare_apply_and_restore(self):
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        s.open_array(synth.make_field((300, 400), stars=60).image, "m45.fit")
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+        s.skip_step("bge")
+        w.goto("deconv")
+        page = w.pages["deconv"]
+        lab = s.labs["deconv"]
+        self.assertIs(lab.data, s.pipeline.input_for("deconv").data)
+        rl = next(c for c in lab.candidates if c.tool == "builtin_rl")
+        bxt = next(c for c in lab.candidates if c.tool == "bxt")
+        self.assertIn("disabled", page.list.item(lab.candidates.index(bxt)).toolTip())
+        page.preview_size.setCurrentIndex(page.preview_size.findData(512))
+        self.assertEqual(lab.preview.size, 512)
+        page.run_all()                                       # only the built-in tool is available
+        self.assertTrue(pump(self.app, lambda: rl.ok and s.lab_queue.wait_idle(0.01)))
+        self.assertEqual(rl.output.shape, (3, 300, 400))
+        self.assertTrue(pump(self.app, lambda: "Star FWHM" in page.metrics_view.toPlainText()))
+        self.assertEqual(page.viewer.slots[:2], ["input", rl.uid])
+        page.viewer.set_count(1)
+        page.viewer.set_active(1)
+        self.assertEqual(page.viewer.labels[0], f"B: 1. {rl.label}")
+        page.viewer.flip()
+        self.assertEqual(page.viewer.labels[0], "A: Input (preview)")
+
+        page._select(rl.uid)
+        page.apply_selected()
+        self.assertTrue(pump(self.app, lambda: s.pipeline.output("deconv") is not None and s._jobs == 0))
+        out = s.pipeline.output("deconv")
+        self.assertIs(out.data, rl.output)                   # the preview covered the image: reused
+        self.assertEqual(out.meta["deconv"]["tool"], "builtin_rl")
+        lab.set_params(rl, {"iterations": 7})
+        w.save_workflow_settings()
+        w.close()
+        s.pool.shutdown(wait=True)
+        saved = settings.load()["workflow"]["labs"]
+        self.assertEqual(saved["deconv"]["preview"]["size"], 512)
+
+        s2 = UiSession()
+        w2 = MainWindow(s2)
+        rl2 = next(c for c in s2.labs["deconv"].candidates if c.tool == "builtin_rl")
+        self.assertEqual(rl2.params["iterations"], 7)
+        self.assertEqual(s2.labs["deconv"].preview.size, 512)
         w2.close()
         s2.pool.shutdown(wait=True)
 

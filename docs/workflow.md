@@ -6,10 +6,10 @@ AstroLab follows the linear part of StretchLab's
 | # | Step | Done by | Why here |
 |---|------|---------|----------|
 | 1 | Crop | AstroLab (automatic border detection) | Empty stacking borders break background models and statistics. |
-| 2 | Background | AstroLab comparison of Siril, GraXpert and the reference methods | A gradient is additive and skews colour, so it is removed on linear data, before colour calibration. |
+| 2 | Background | AstroLab comparison of Siril, GraXpert, VeraLux Nox and the reference methods | A gradient is additive and skews colour, so it is removed on linear data, before colour calibration. |
 | 3 | Colour | Siril `platesolve` + `spcc` | SPCC measures star photometry against Gaia spectra; it needs linear, gradient-free data and the field's coordinates. |
-| 4 | Deconvolution | External (BlurXTerminator, Siril, PixInsight) | Blur is a convolution only on linear data. |
-| 5 | Noise | External (NoiseXTerminator, GraXpert denoise, ...) | Deconvolution amplifies noise; keep this reduction gentle. |
+| 4 | Deconvolution | AstroLab lab comparing Siril (RL, Wiener, split Bregman), BlurXTerminator, GraXpert AI, Cosmic Clarity and a reference RL; or an imported result | Blur is a convolution only on linear data. |
+| 5 | Noise | AstroLab lab comparing Siril denoise, NoiseXTerminator, GraXpert AI, SyQon Prism, Cosmic Clarity, VeraLux Silentium and a reference wavelet; or an imported result | Deconvolution amplifies noise; keep this reduction gentle. |
 | 6 | Stars | External (StarXTerminator on linear data) | A starless layer lets StretchLab stretch stars and nebula separately. |
 | 7 | Stretch | StretchLab | Everything that shapes the look comes after the linear stage. |
 
@@ -46,6 +46,21 @@ The comparison view described in the [README](../README.md) and in [candidates.m
 The accepted candidate is used at its current correction strength. Its label, parameters and
 strength are stored with the result and written to the FITS history and the workflow record.
 
+**VeraLux Nox.** VeraLux's gradient reduction (siril-scripts `VeraLux/VeraLux_Nox.py`) is a
+background candidate. The script only has a window, so Siril runs it with `pyscript` through
+AstroLab's launcher (`astrolab/sirilscripts/veralux_nox.py`), which does what the window does: it
+measures the FWHM with `findstar`, removes the stars from a copy for the background estimate (PSF
+auto-masking), runs *auto-calculate* (stiffness and signal rejection from the image) unless it is
+turned off, and calls the script's engine (`NoxWorker.run`). The engine fits an asymmetric,
+smoothness-penalised membrane on a grid of at most 50 cells to the lower envelope of the sky,
+down-weighting areas whose multi-scale variance marks them as signal. The result is the script's
+output; the background model shown is input minus output.
+Nox adds back one pedestal (the 0.1 percentile becomes 0.001) and clips to [0, 1]; the metrics are
+offset-invariant. The model fits the whole frame, so crop black stacking borders first. Manual
+settings (Parameters): stiffness 1–4 (2.0) and signal rejection 0–100% (50%); PSF auto-masking can
+be turned off. Nox needs Siril 1.4+ and the script; see [M45_comparison.md](M45_comparison.md) for
+measurements, including its limits with a strong added skyglow.
+
 ## 3. Colour: plate solve + SPCC
 
 AstroLab writes a Siril script and runs it with `siril-cli` in a temporary folder:
@@ -79,11 +94,160 @@ SPCC took about 4 s and used 1673 stars; white balance K = 0.922 / 0.944 / 1.000
 B = 3.0e-3 / 2.1e-3 / 5.3e-6. With an empty filter selection Siril used the filters from its
 preferences.
 
-## 4–6. Deconvolution, noise, stars
+## 4–5. Deconvolution and noise labs
 
-These steps use other programs. **Export input** writes the step's input as a float32 FITS file;
+Both steps are comparison labs: candidates (a tool plus its parameters) run on a preview of the
+step's input, are shown side by side and measured against the same input, and the chosen
+candidate is then applied to the full image. **Export input**, **Import result** and **Skip step**
+remain available for programs AstroLab cannot run (PixInsight, ...).
+
+### Tools
+
+| Step | Candidate | How it runs | Default settings |
+|------|-----------|-------------|------------------|
+| Deconv | Richardson-Lucy (AstroLab) | in process, Gaussian PSF, no regularisation | FWHM measured from the input, 20 iterations |
+| Deconv | Siril Richardson-Lucy | `makepsf stars` + `rl -iters=10 -mul` | multiplicative RL; *gradient* uses Siril's default gradient descent (`-gdstep=`), which hardly changes the image at the default step |
+| Deconv | Siril Wiener / split Bregman | `makepsf` + `wiener` / `sb` | PSF fitted to stars; also *blind* or *gaussian* |
+| Deconv | BlurXTerminator | RC-Astro CLI `rc-astro bxt` | sharpen stars 0.5, halos 0, nonstellar 0.5, automatic PSF |
+| Deconv | GraXpert AI deconvolution | `GraXpert-AI-AS.py` (macOS, CoreML) or siril-scripts `GraXpert-AI.py`, via `pyscript` | object model, strength 0.5, PSF size = measured FWHM |
+| Deconv | Cosmic Clarity sharpen | siril-scripts `CosmicClarity_Native.py --mode sharpen`, via `pyscript` and AstroLab's launcher | stars and non-stellar, both 0.5, automatic PSF, AI4 models |
+| Noise | Starlet threshold (AstroLab) | in process, soft-thresholded wavelet | 2.5 sigma, 4 scales |
+| Noise | Siril denoise | `denoise -mod=1` (NL-Bayes; also `-vst`, `-da3d`, `-sos=`) | NL-Bayes and VST candidates |
+| Noise | NoiseXTerminator | RC-Astro CLI `rc-astro nxt` | `--dn 0.9 --fs 5 --it 2`; *separate colour strength* uses `--di` / `--dc` (the CLI rejects `--dn` with per-band options) |
+| Noise | GraXpert AI denoise | `GraXpert-AI-AS.py` / `GraXpert-AI.py -denoise` | strength 0.5 |
+| Noise | SyQon Prism | siril-scripts `SyQon/Prism.py` | *mini* model (*deep* needs a licence) |
+| Noise | Cosmic Clarity denoise | `CosmicClarity_Native.py --mode denoise`, via `pyscript` and AstroLab's launcher | luminance and colour 0.5, *full* mode, AI4 network (also *lite* and *walking*) |
+| Noise | VeraLux Silentium | engine of siril-scripts `VeraLux/VeraLux_Silentium.py`, via `pyscript` and AstroLab's launcher | the script's defaults: intensity 25, detail guard 50%, shadow smoothness 10%, chroma 30%, adaptive noise model, stars protected with `findstar` |
+
+Siril tools need `siril-cli` 1.2+; script tools need Siril 1.4+, the script from the official
+[siril-scripts](https://gitlab.com/free-astro/siril-scripts) repository (Siril: Scripts > Get
+scripts), and the program it calls (GraXpert with its AI models, or the SyQon models). AstroLab
+looks for scripts in Siril's copy of the siril-scripts repository, in the script folders of
+Siril's preferences (`script_path` in `config.ini` / `config.1.4.ini`), or in the folder set in
+File > Tool locations or `ASTROLAB_SIRIL_SCRIPTS`. The RC-Astro CLI is found in its default install folder, in File > Tool
+locations, or with `ASTROLAB_RCASTRO`; the right panel shows its licence state. Unavailable tools
+stay in the list and report why they cannot run. Other scripts found during the inventory
+(SCUNet, DeepSNR) are not offered: they need separate installs or work on stretched data.
+
+**Cosmic Clarity and VeraLux.** Siril runs the scripts in its own Python, and AstroLab
+does the same: `pyscript` starts a small launcher from `astrolab/sirilscripts`, which imports the
+installed siril-scripts file and calls it. For Cosmic Clarity this is the command line of
+`CosmicClarity_Native.py` (`--mode sharpen|denoise`, `--cpu`, ...), the same code as the script's
+window, on PyTorch with CUDA, MPS or the CPU. The launcher only adds the AI4 models folder. AstroLab
+looks for it in this order: File > Tool locations (*Cosmic Clarity models folder*) or
+`ASTROLAB_CC_MODELS`; the script's own setting (`CosmicClarity_Native/settings.json` in Siril's
+configuration folder); Siril's `cosmic_clarity` data folder, where the script's *Download models*
+puts them; and SetiAstroSuite Pro's `SASpro/runtime/*/models`. The first run may install the
+script's own requirements (`sep`, `cryptography`) into Siril's Python, as it does when started from
+Siril. The paid AI5 models are not used. VeraLux Silentium has only a window, so its launcher reads
+the image, builds the star mask from `findstar`, calls the script's engine
+(`apply_noise_reduction`) with the slider values, and writes the result back. VeraLux Nox, the
+gradient reduction, is a candidate of the Background step (see above).
+
+**GraXpert on Apple Silicon.** The official `GraXpert-AI.py` runs the models with ONNX Runtime;
+on macOS its denoise model ran on the CPU only, even with GPU acceleration on. On macOS AstroLab
+therefore prefers
+[`GraXpert-AI-AS.py`](https://github.com/SevenW/siril-tools/tree/main/GraXpert-AppleSilicon)
+when it is in one of Siril's script folders. It takes the same arguments and runs denoise and
+deconvolution models with CoreML when they have been converted with `Onnx2CoreML.py` (a sibling
+`model.mlmodelc` bundle), and falls back to ONNX Runtime otherwise. The device *cpu* (`-nogpu`)
+limits CoreML to the CPU. The parameter panel shows which script will run, and the legend under
+the metrics and the log show the backend the script reported, for example
+`Siril 1.4.6, GraXpert-AI-AS.py, CoreML (ALL)`.
+
+### Preview, cache and run queue
+
+* **Preview**: a *region* at full resolution (512–2048 px; **Choose region ...** then click the
+  image), the *whole image downscaled* to about 1.5 megapixels, or the *whole image* at full
+  resolution. Deconvolution depends on the pixel scale, so tools such as BlurXTerminator and
+  GraXpert are only meaningful on a region or the full image. Downscaling also averages away most
+  of the noise, so denoisers look ineffective. The page warns about downscaled previews in both
+  labs.
+* **Cache**: results are cached (up to 1.5 GB, least recently used first) by input, preview,
+  tool and parameters; the device is not part of the key. Changing a parameter back, or
+  returning to an earlier region, shows the stored result without running again.
+* **Run queue**: jobs that can use a GPU (BlurXTerminator, NoiseXTerminator, GraXpert, Prism,
+  Cosmic Clarity, unless their device is *cpu*) share a GPU lane, the others a CPU lane. Each lane has a
+  concurrency limit (defaults: GPU 1, CPU 2). **Run selected** / **Run all ticked** queue jobs;
+  **Cancel selected** / **Cancel all** remove queued jobs and stop running ones (the external
+  process is terminated).
+* **Use selected on the full image** runs the chosen candidate on the whole input (reusing the
+  preview result when the preview already was the whole image) and makes it the step's result.
+  Tools that take a PSF size get the star FWHM of a full-resolution region: the preview's region,
+  or the default centre region after a downscaled or whole-image preview. This applies to AstroLab
+  Richardson-Lucy, Siril's *gaussian* PSF and GraXpert's PSF size. The candidate's label (tool plus
+  changed parameters) is written to the FITS history and the workflow record.
+
+### Viewer
+
+The buttons **1**–**4** next to *Views* show one to four synchronised views. The slots **A**–**D**
+hold the input and the ticked (*compare*) candidates, or any candidate chosen in a slot's list.
+Click a view to make it active; in single view, the slot buttons or keys `1`–`4` show slot
+A–D and **Space** returns to the previous slot, for quick A/B blinking. All views share zoom, pan
+and the input's stretch, so differences are not display differences.
+
+### Metrics
+
+All measurements are made on luminance, against masks and a star list built once from the preview
+input: *sky* (no detectable signal, away from stars), *signal* (extended structure above five noise
+sigmas), and up to 200 isolated, unsaturated stars fitted with a circular Gaussian. Noise is the
+clipped standard deviation of the sky after removing scales above about 8 px; *detail* is the
+1–3 px band-pass contrast on the signal mask with the band-pass noise subtracted. The table marks
+the best value of each row in green and shows each metric's definition as a tooltip.
+
+| Deconvolution | Meaning |
+|---------------|---------|
+| Star FWHM, FWHM after / before | sharpening of stars (lower is sharper) |
+| Dark rings, stars with dark rings | depth of the dip 1–3 FWHM around stars below the local background (% of peak), and the share of stars with a significant dip |
+| Noise amplification | sky noise after / before |
+| Detail gain, detail gain / noise gain | contrast gained by extended structure, and whether it outpaces the noise |
+| Star flux kept, sky level shift, new clipped pixels | artefacts: flux not conserved, pedestal changes, clipping |
+
+| Noise | Meaning |
+|-------|---------|
+| Noise sigma, noise reduction, colour noise reduction | how much (colour) noise was removed |
+| Blotchiness | share of the remaining noise at 3–8 px relative to the input; above 1 the leftover is mottled |
+| Detail kept, structure in removed part, signal level lost | detail preservation: the removed component should be uncorrelated with the image; *signal level lost* is the removed part on extended structure minus its median on the sky, as % of the structure's level, so a pedestal change does not count |
+| Star peaks kept, faint star peaks kept, star FWHM after / before | star preservation |
+| Sky level shift | pedestal change |
+
+Siril's denoise applies cosmetic correction by default, which flattens the cores of undersampled
+stars and shows up as *structure in removed part*; turn it off in the candidate's parameters to
+compare the denoiser alone.
+
+### Measured on M45
+
+[M45_lab_comparison.md](M45_lab_comparison.md) has the full measurements on macOS (Apple M1 Pro,
+Siril 1.4.6, RC-Astro CLI 2.7, GraXpert 3.0.2, Cosmic Clarity 1.6.0, VeraLux Silentium 1.0.4,
+SyQon Prism mini). It covers every candidate on two 1024 px regions, GPU and CPU times, the
+downscaled and whole-image previews, whole image versus region, run queue limits, cache and cancel,
+and ratings. In short, on a 1024 px region:
+
+* BlurXTerminator: FWHM ×0.72, no rings, no extra noise, 2.8 s on the GPU.
+* Siril split Bregman and Siril RL with total variation are the best free deconvolutions; Siril
+  Wiener raises the noise ×4–5.
+* Cosmic Clarity sharpen brightens stars (star flux 191–523%).
+* NoiseXTerminator (×1.8, 2.2 s) and Siril denoise with cosmetic correction off (×1.8, 0.7 s)
+  remove the most noise without harming stars. GraXpert and Silentium are gentler (×1.4).
+* Prism and Cosmic Clarity denoise also sharpen and brighten stars.
+* All default candidates of a lab run in 20–35 s.
+
+GraXpert with the official script and with `GraXpert-AI-AS.py` (CoreML) on the same region,
+including Siril's start-up:
+
+| | `GraXpert-AI.py` (ONNX Runtime) | `GraXpert-AI-AS.py` (CoreML) |
+|---|---|---|
+| Deconvolution, GPU / CPU | 18–20 s / 34 s | 9–11 s / 20 s |
+| Denoise, GPU / CPU | 47 s / 47 s (CPU provider only) | 16–17 s / 31 s |
+
+The metrics of both scripts were identical. The outputs differed by at most 2.8e-5 for denoise.
+For deconvolution the mean difference was 1.9e-6 and the maximum 5.8e-3, at a few pixels.
+
+## 6. Stars
+
+This step uses other programs. **Export input** writes the step's input as a float32 FITS file;
 **Import result** loads the processed file (a mono result is repeated over RGB; flips are detected
-and undone). On the Stars step, **Import starless layer** keeps the image and adds the starless
+and undone). **Import starless layer** keeps the image and adds the starless
 layer, which StretchLab can use for separate star and nebula stretches. StarNet++ needs stretched
 data, so leave it to StretchLab.
 

@@ -14,13 +14,13 @@ import numpy as np
 
 from . import __version__, fileio, inject, settings
 from . import masks as masks_mod
-from .adapters import graxpert, reference, siril
+from .adapters import graxpert, nox, reference, siril
 from .adapters.base import Cancelled, RunContext, ToolError, match_orientation
 from .metrics import bge
 from .model import DIVIDE, SUBTRACT, Candidate, derive_model
 
 TOOL_LABELS = {"reference": "AstroLab reference", "siril": "Siril", "siril_native": "Siril Python",
-               "graxpert": "GraXpert",
+               "graxpert": "GraXpert", "nox": "VeraLux Nox",
                "import": "Imported"}
 MASK_CHANGED_WARNING = "sky mask changed; rerun this candidate to refit its background"
 
@@ -32,7 +32,7 @@ def _uses_sky_mask(c: Candidate) -> bool:
 
 def default_candidates(siril_available: bool = True, siril_version: tuple | None = None
                        ) -> list[tuple[str, dict, str]]:
-    """The recommended first comparison: both Siril BGEs, GraXpert AI and the in-house control."""
+    """The recommended first comparison: both Siril BGEs, GraXpert AI, VeraLux Nox and the in-house control."""
     native_auto = not siril_available or (siril_version is not None and siril_version < siril.MIN_VERSION_AUTO)
     return [
         ("siril", siril.spec_to_dict(siril.SirilSample(interp="rbf")), "Siril sample-based (RBF)"),
@@ -40,6 +40,7 @@ def default_candidates(siril_available: bool = True, siril_version: tuple | None
          "Siril automatic (Python)" if native_auto else "Siril automatic"),
         ("graxpert", graxpert.spec_to_dict(graxpert.GraXpertSpec()), "GraXpert AI"),
         ("reference", dict(method="rbf", use_mask=True), "AstroLab reference (RBF, masked)"),
+        ("nox", nox.spec_to_dict(nox.NoxSpec()), "VeraLux Nox"),
     ]
 
 
@@ -141,6 +142,7 @@ class Workspace:
                 s_msg = f"{s_msg} (version check failed: {e})"
         return {"siril": (s_ok, s_msg, ver), "siril_native": (True, "in-process Python adaptation", None),
                 "graxpert": (g_ok, g_msg, None),
+                "nox": (*nox.status(self.siril, ver, nox.locate() if s_ok else None), None),
                 "reference": (True, "built in", None)}
 
     def _dispatch(self, c: Candidate, inp: np.ndarray, ctx: RunContext):
@@ -157,6 +159,8 @@ class Workspace:
             result = siril.run_native_auto(inp, spec, ctx)
         elif c.tool == "graxpert":
             result = self.graxpert.run(inp, graxpert.GraXpertSpec(**c.params), ctx, self.header)
+        elif c.tool == "nox":
+            result = nox.run(self.siril, inp, nox.NoxSpec(**c.params), ctx, self.header)
         else:
             raise ToolError(f"unknown tool {c.tool!r}")
         if c.strength != 1.0:

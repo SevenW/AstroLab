@@ -96,7 +96,8 @@ def main(argv=None) -> int:
     p.add_argument("image")
     p.add_argument("--siril", help="path to siril-cli")
     p.add_argument("--graxpert", help="path to GraXpert")
-    p.add_argument("--tools", default="siril,graxpert,reference")
+    p.add_argument("--tools", default="siril,graxpert,reference,nox",
+                   help="comma-separated: siril, graxpert, reference, nox (VeraLux Nox)")
     p.add_argument("--regions", help="JSON file with protect/include/exclude polygons")
     p.add_argument("--import", dest="import_", action="append", default=[], help="externally processed result")
     p.add_argument("--inject", action="store_true", help="run the ground-truth injection test (known blobs)")

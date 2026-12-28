@@ -47,9 +47,16 @@ step's result resets every later result.
 3. **Colour**: Siril (1.4+) plate-solves the image when it has no solution and runs SPCC with the
    chosen sensor, filters, white reference and catalogue; the white-balance and background
    factors and the Siril log are shown, with the input and result side by side.
-4. **Deconvolution**, 5. **Noise**, 6. **Stars**: export the input, process it in another program
-   (BlurXTerminator, NoiseXTerminator, StarXTerminator, ...), and import the result; or skip.
-   The Stars step imports a starless layer.
+4. **Deconvolution**, 5. **Noise**: comparison labs. Candidates (Siril `rl` / `wiener` / `sb` /
+   `denoise`, RC-Astro BlurXTerminator / NoiseXTerminator CLI, GraXpert AI, SyQon Prism, Cosmic
+   Clarity and VeraLux Silentium through the official Siril scripts, plus in-process references) run on a full-resolution region, a
+   downscaled copy or the whole image, through a cached run queue with GPU/CPU limits and cancel.
+   Compare them in 1–4 synchronised views or blink A/B/C/D in one view, with metrics such as star
+   FWHM, ringing, noise amplification, noise reduction and detail and star preservation; then
+   **Use selected on the full image**. Export / import / skip remain available. See
+   [docs/M45_lab_comparison.md](docs/M45_lab_comparison.md) for measured results, timings and ratings.
+6. **Stars**: export the input, process it in another program (StarXTerminator, ...), and import
+   a starless layer; or skip.
 7. **Stretch**: export the linear result (plus starless layer and a JSON record of the steps)
    and open it in [StretchLab](https://github.com/SevenW/StretchLab). The launcher is found next
    to the AstroLab folder, in File > Tool locations, or with `ASTROLAB_STRETCHLAB`.
@@ -62,10 +69,11 @@ step's result resets every later result.
 | Siril **automatic** (sample-free) BGE | `subsky -auto ...` (Siril 1.5; crop black borders first) | external automatic mode requires Siril 1.5 |
 | Siril automatic **(Python)** | in-process adaptation; crop black borders first | available without Siril; not yet compared against a real Siril 1.5 build |
 | GraXpert AI | installed GraXpert ONNX model, run directly on CPU | classical methods use the GraXpert CLI; RBF smoke-tested on Mac, other settings unverified |
+| VeraLux Nox (gradient reduction) | siril-scripts `VeraLux_Nox.py` engine via `siril-cli` `pyscript` and AstroLab's launcher; auto-calculate or manual stiffness / signal rejection (Siril 1.4+) | tested with Nox 1.1.0 and Siril 1.4.6 on macOS; suited to residual gradients, removes little of a strong skyglow ([M45_comparison.md](docs/M45_comparison.md)) |
 | AstroLab reference (RBF / polynomial, honours your regions) | in process | verified |
 | Imported results (PixInsight, APP, GradientXTerminator in Photoshop, ...) | File > Import | verified |
 
-Set executable locations in File > Tool locations (or `ASTROLAB_SIRIL`, `ASTROLAB_GRAXPERT`). External commands run in isolated temp folders; your files are never touched. Orientation flips in their output are detected and corrected.
+Set executable locations in File > Tool locations (or `ASTROLAB_SIRIL`, `ASTROLAB_GRAXPERT`; VeraLux Nox is found in Siril's script folders or with `ASTROLAB_SIRIL_SCRIPTS`). External commands run in isolated temp folders; your files are never touched. Orientation flips in their output are detected and corrected.
 
 The **Experiment** controls let you explore the sky/nebula trade-off:
 
@@ -176,12 +184,16 @@ astrolab/
   fileio.py        unclipped float32 FITS/TIFF I/O
   masks.py         valid / stars / sky / nebula masks, regions
   metrics/bge.py   BGE metrics
+  metrics/lab.py   deconvolution and noise-reduction metrics
   inject.py        injection and gradient tests
-  adapters/        siril (BGE, plate solve + SPCC), graxpert, reference, shared process runner
+  adapters/        siril (BGE, plate solve + SPCC, lab commands and scripts), graxpert, rcastro,
+                   nox (VeraLux Nox BGE), reference and labref (in-process methods), shared process runner
   workspace.py     headless BGE core (candidates, scoring, export + manifest)
+  labs.py          deconvolution / noise labs: tools, previews, result cache, run queue
   workflow.py      workflow steps, pipeline of step outputs, crop detection, StretchLab launch
   display.py       shared stretch, pedestal matching, 8-bit pyramids
-  ui/              PySide6 app (mainwindow: step shell; steps: per-step panels; stageview: before/after)
+  ui/              PySide6 app (mainwindow: step shell; steps: per-step panels; stageview: before/after;
+                   labpage: deconvolution / noise labs)
   cli.py           headless `bge` command
 ```
 
@@ -190,5 +202,8 @@ astrolab/
 * The auto nebula mask is a proxy; the signal-loss estimate is only as good as the nebula region. Draw protect regions on the real nebulosity.
 * Divide-mode (multiplicative) corrections are scored on input minus output; interpret with care.
 * Not yet verified live: real Siril (output offset/clipping of `subsky`, availability of `-auto`), GraXpert splines/Kriging and other classical settings, the Siril bridge.
-* Later milestones: tool comparison for sharpening (Siril RL, optional RC-Astro BXT) and denoising; these steps currently import results from other programs.
+* The deconvolution and noise labs were tested headless on macOS (Siril 1.4.6, RC-Astro CLI 2.7,
+  GraXpert 3.0.2, CosmicClarity_Native.py 1.6.0, VeraLux Silentium 1.0.4, SyQon Prism mini; see
+  [docs/M45_lab_comparison.md](docs/M45_lab_comparison.md)); on Windows only the built-in
+  candidates have been run.
 * The Colour step was tested headless with Siril 1.4.6 on macOS; the StretchLab hand-off is untested on macOS.

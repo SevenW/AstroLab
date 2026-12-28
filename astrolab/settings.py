@@ -7,7 +7,8 @@ import json
 import os
 import tempfile
 
-_ENV = {"siril": "ASTROLAB_SIRIL", "graxpert": "ASTROLAB_GRAXPERT", "stretchlab": "ASTROLAB_STRETCHLAB"}
+_ENV = {"siril": "ASTROLAB_SIRIL", "graxpert": "ASTROLAB_GRAXPERT", "stretchlab": "ASTROLAB_STRETCHLAB",
+        "rcastro": "ASTROLAB_RCASTRO", "siril_scripts": "ASTROLAB_SIRIL_SCRIPTS", "cc_models": "ASTROLAB_CC_MODELS"}
 
 
 def path() -> str:
@@ -49,6 +50,15 @@ def tool_path(name: str) -> str | None:
         return env
     p = load().get("tools", {}).get(name)
     return p if p and os.path.isfile(p) else None
+
+
+def folder_path(name: str) -> str | None:
+    """Like :func:`tool_path`, for a folder (for example ``siril_scripts``)."""
+    env = os.environ.get(_ENV.get(name, ""))
+    if env and os.path.isdir(env):
+        return env
+    p = load().get("tools", {}).get(name)
+    return p if p and os.path.isdir(p) else None
 
 
 def set_tool_path(name: str, value: str) -> None:

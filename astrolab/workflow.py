@@ -24,7 +24,7 @@ class Step:
     key: str
     title: str
     subtitle: str
-    kind: str                      # crop | bge | spcc | external | starless | stretch
+    kind: str                      # crop | bge | spcc | lab | starless | stretch
     why: str
     tools: str = ""
 
@@ -39,14 +39,16 @@ STEPS: tuple[Step, ...] = (
     Step("color", "Colour", "Plate solve + SPCC", "spcc",
          "SPCC uses star photometry against Gaia spectra. It works only on linear data with the "
          "gradient already gone, and needs the field's coordinates (plate solve)."),
-    Step("deconv", "Deconvolution", "Sharpen the PSF", "external",
+    Step("deconv", "Deconvolution", "Sharpen the PSF", "lab",
          "Blur is modelled as a convolution, which holds only on linear data. Run it after "
          "calibration and before noise reduction.",
-         "BlurXTerminator, Siril or PixInsight deconvolution"),
-    Step("denoise", "Noise", "Light noise reduction", "external",
+         "Compared here: Siril Richardson-Lucy / Wiener / split Bregman, BlurXTerminator (rc-astro "
+         "CLI), GraXpert AI; or import a result from PixInsight and others"),
+    Step("denoise", "Noise", "Light noise reduction", "lab",
          "Deconvolution amplifies noise, so reduce it afterwards. Keep it gentle: the stretch "
          "exposes the rest, and stronger reduction comes later.",
-         "NoiseXTerminator, GraXpert denoise, TGV"),
+         "Compared here: Siril denoise (NL-Bayes, VST, DA3D, SOS), NoiseXTerminator (rc-astro "
+         "CLI), GraXpert AI, SyQon Prism; or import a result"),
     Step("stars", "Stars", "Starless layer", "starless",
          "Splits the image into a starless layer and a stars layer so that StretchLab can stretch "
          "them separately. StarNet++ needs stretched data: StretchLab can run it itself.",

@@ -15,13 +15,16 @@ receive the same immutable input, and the same masks are used to score each resu
 | Siril automatic (Python) | In process | Python adaptation of the Siril 1.5 automatic method in `astrolab/siril_bge.py`. Crop black stacking borders first. Not yet compared against a real Siril 1.5 build | No | Nothing external |
 | GraXpert AI | In process (ONNX, CPU) | Runs the installed GraXpert background-extraction model directly, following the Siril GraXpert interface | No | A GraXpert BGE model |
 | GraXpert RBF | GraXpert CLI | AstroLab places sample points on the sky mask and passes them to GraXpert's RBF | Yes | The GraXpert executable and a model |
+| VeraLux Nox (auto-calculate) | `siril-cli`, `pyscript` with AstroLab's launcher and siril-scripts `VeraLux_Nox.py` | Asymmetric smoothness-penalised membrane fitted to the lower envelope of the sky on a coarse grid; stars removed with `findstar` and areas with multi-scale structure down-weighted; stiffness and signal rejection auto-calculated from the image (manual: stiffness 1–4, rejection 0–100%). Adds a pedestal and clips to [0, 1]. Crop black stacking borders first | No | Siril 1.4 or newer and `VeraLux_Nox.py` (Siril: Scripts > Get scripts) |
 | AstroLab reference (RBF, masked) | In process | Median patches on a 16-point grid, kept only where at least 60% of the cell is sky, interpolated by a thin-plate-spline RBF (smoothing 0.01) | Yes | Nothing external |
 | AstroLab reference (poly 2) | In process | The same masked samples, fitted by least squares with a degree-2 polynomial | Yes | Nothing external |
 | AstroLab reference (poly 3) | In process | The same masked samples, fitted with a degree-3 polynomial | Yes | Nothing external |
 
 Presets for tools that are not installed stay in the list and fail visibly if checked. By default the
 recommended candidates are checked when the tools exist: Siril RBF, Siril automatic (the Python version
-when Siril is older than 1.5 or missing), GraXpert AI and the reference RBF.
+when Siril is older than 1.5 or missing), GraXpert AI, the reference RBF and VeraLux Nox. The headless
+`bge` command runs the same set (`--tools siril,graxpert,reference,nox`) and skips Nox when it is not
+installed.
 
 Imported results (PixInsight, APP, ...) are also candidates, but they are specific to their image and are
 not saved between runs.

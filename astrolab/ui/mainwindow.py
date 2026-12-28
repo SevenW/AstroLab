@@ -23,13 +23,14 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDockWid
                                QScrollArea, QSizePolicy, QSlider, QSplitter, QStackedWidget, QTextEdit, QToolBar,
                                QToolButton, QVBoxLayout, QWidget)
 
-from .. import __version__, settings, workflow
+from .. import __version__, labs, settings, workflow
 from .. import masks as masks_mod
-from ..adapters import graxpert, siril
+from ..adapters import graxpert, nox, rcastro, siril
 from ..adapters.graxpert import GraXpertAdapter
 from ..adapters.siril import SirilAdapter
 from ..workspace import TOOL_LABELS, default_candidates
 from . import steps, style
+from .labpage import LabPage
 from .panels import MetricsPanel, ParamDialog, TradeoffPlot
 from .session import MODE_LABELS, MODES, UiSession
 from .views import CompareGrid
@@ -51,7 +52,7 @@ def _validate_comparison(value):
         ident, tool, label = candidate.get("id"), candidate.get("tool"), candidate.get("label")
         strength, enabled = candidate.get("strength"), candidate.get("enabled")
         if (not isinstance(ident, str) or not ident or ident == "original" or ident in ids
-                or tool not in ("siril", "siril_native", "graxpert", "reference")
+                or tool not in ("siril", "siril_native", "graxpert", "nox", "reference")
                 or not isinstance(label, str) or not label or not isinstance(candidate.get("params"), dict)
                 or not isinstance(enabled, bool) or isinstance(strength, bool)
                 or not isinstance(strength, (int, float)) or not math.isfinite(strength)
@@ -78,19 +79,31 @@ class SettingsDialog(QDialog):
         form = QFormLayout(self)
         self.edits = {}
         cfg = settings.load().get("tools", {})
+        roots = siril.scripts_roots
+        folders = ("siril_scripts", "cc_models")
         for name, label, detect in (("siril", "siril-cli", siril.locate), ("graxpert", "GraXpert", graxpert.locate),
-                                    ("stretchlab", "StretchLab launcher", workflow.find_stretchlab)):
+                                    ("stretchlab", "StretchLab launcher", workflow.find_stretchlab),
+                                    ("rcastro", "rc-astro CLI (RC-Astro)", rcastro.locate),
+                                    ("siril_scripts", "siril-scripts folder", lambda: next(iter(roots()), None)),
+                                    ("cc_models", "Cosmic Clarity models folder",
+                                     lambda: siril.cc_models_dir("sharpen") or siril.cc_models_dir("denoise"))):
             row = QHBoxLayout()
             e = QLineEdit(cfg.get(name) or detect() or "")
             b = QPushButton("Browse ...")
-            b.clicked.connect(lambda _=False, e=e: self._browse(e))
+            b.clicked.connect(lambda _=False, e=e, d=name in folders: self._browse(e, d))
             row.addWidget(e, 1)
             row.addWidget(b)
             form.addRow(label, row)
             self.edits[name] = e
-        note = QLabel("Environment variables ASTROLAB_SIRIL / ASTROLAB_GRAXPERT / ASTROLAB_STRETCHLAB take "
-                      "precedence. The StretchLab launcher is run_stretchlab.bat (Windows) or "
-                      "run_stretchlab.sh (macOS).")
+        note = QLabel("Environment variables ASTROLAB_SIRIL / ASTROLAB_GRAXPERT / ASTROLAB_STRETCHLAB / "
+                      "ASTROLAB_RCASTRO / ASTROLAB_SIRIL_SCRIPTS / ASTROLAB_CC_MODELS take precedence. The "
+                      "StretchLab launcher is run_stretchlab.bat (Windows) or run_stretchlab.sh (macOS). The "
+                      "siril-scripts folder is Siril's local copy of the script repository (Scripts > Get "
+                      "scripts); background extraction runs VeraLux_Nox.py from it, and the deconvolution and "
+                      "noise labs run GraXpert-AI.py, SyQon Prism.py, CosmicClarity_Native.py and "
+                      "VeraLux_Silentium.py. The Cosmic "
+                      "Clarity models folder holds its AI4 models (found automatically in the script's own "
+                      "folder or SetiAstroSuite Pro's).")
         note.setWordWrap(True)
         note.setStyleSheet("color:#999")
         form.addRow(note)
@@ -99,8 +112,11 @@ class SettingsDialog(QDialog):
         bb.rejected.connect(self.reject)
         form.addRow(bb)
 
-    def _browse(self, edit):
-        p, _ = QFileDialog.getOpenFileName(self, "Select executable", os.path.dirname(edit.text()) or "")
+    def _browse(self, edit, folder=False):
+        if folder:
+            p = QFileDialog.getExistingDirectory(self, "Select folder", edit.text() or "")
+        else:
+            p, _ = QFileDialog.getOpenFileName(self, "Select executable", os.path.dirname(edit.text()) or "")
         if p:
             edit.setText(p)
 
@@ -183,12 +199,31 @@ class MainWindow(QMainWindow):
             out["crop_margin"] = margin
         if isinstance(saved.get("spcc"), dict):
             out["spcc"] = saved["spcc"]
+        if isinstance(saved.get("labs"), dict):
+            out["labs"] = saved["labs"]
         return out
+
+    def _restore_labs(self):
+        saved = self.workflow_settings.get("labs") or {}
+        limits = saved.get("limits")
+        if isinstance(limits, dict):
+            for lane in labs.LANES:
+                n = limits.get(lane)
+                if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 8:
+                    self.session.lab_queue.set_limit(lane, n)
+        for key in labs.STEPS:
+            if key in saved:
+                self.session.labs[key].load_state(saved[key])
+
+    def _labs_settings(self) -> dict:
+        return {**{key: self.pages[key].settings() for key in labs.STEPS},
+                "limits": dict(self.session.lab_queue.limits)}
 
     def save_workflow_settings(self, *_):
         if self._restoring or not hasattr(self, "pages"):
             return
-        value = {"version": 1, **self.pages["crop"].settings(), "spcc": self.pages["color"].settings()}
+        value = {"version": 1, **self.pages["crop"].settings(), "spcc": self.pages["color"].settings(),
+                 "labs": self._labs_settings()}
         if value == self.workflow_settings:
             return
         self.workflow_settings = value
@@ -201,10 +236,11 @@ class MainWindow(QMainWindow):
         return workflow.find_stretchlab(settings.tool_path("stretchlab"))
 
     def _build_pages(self):
+        self._restore_labs()
         self.pages = {"crop": steps.CropPage(self.session, self),
                       "color": steps.ColourPage(self.session, self, self.workflow_settings.get("spcc")),
-                      "deconv": steps.ExternalPage(self.session, self, "deconv"),
-                      "denoise": steps.ExternalPage(self.session, self, "denoise"),
+                      "deconv": LabPage(self.session, self, "deconv"),
+                      "denoise": LabPage(self.session, self, "denoise"),
                       "stars": steps.ExternalPage(self.session, self, "stars"),
                       "stretch": steps.StretchPage(self.session, self)}
         self._page_index = {}
@@ -336,6 +372,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         QApplication.instance().removeEventFilter(self)
         self.grid.set_show_original(False)
+        self.session.shutdown_labs()
         super().closeEvent(event)
 
     # --------------------------------------------------------------- layout
@@ -555,6 +592,7 @@ class MainWindow(QMainWindow):
             ("GraXpert AI", "graxpert", graxpert.spec_to_dict(graxpert.GraXpertSpec()), "GraXpert AI"),
             ("GraXpert RBF (sample points from sky mask)", "graxpert",
              graxpert.spec_to_dict(graxpert.GraXpertSpec(method="rbf", smoothing=0.1)), "GraXpert RBF"),
+            ("VeraLux Nox (auto-calculate)", "nox", nox.spec_to_dict(nox.NoxSpec()), "VeraLux Nox"),
             ("AstroLab reference, RBF (masked)", "reference", dict(method="rbf", use_mask=True),
              "AstroLab reference (RBF, masked)"),
             ("AstroLab reference, polynomial degree 2", "reference", dict(method="poly", degree=2, use_mask=True),
@@ -867,6 +905,9 @@ class MainWindow(QMainWindow):
                     settings.set_tool_path(name, e.text())
             ws.siril = SirilAdapter(d.edits["siril"].text() or None)
             ws.graxpert = GraXpertAdapter(d.edits["graxpert"].text() or None)
+            self.session.set_rcastro(settings.tool_path("rcastro") or d.edits["rcastro"].text() or None)
+            for key in labs.STEPS:
+                self.pages[key]._licence.clear()
             self._tool_status = ws.tool_status()
             self._refresh_list()
             self.pages["color"]._lists_loaded = False

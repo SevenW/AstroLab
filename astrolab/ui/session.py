@@ -17,7 +17,7 @@ from dataclasses import replace
 import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
-from .. import display, fileio, workflow
+from .. import display, fileio, labs, settings, workflow
 from .. import masks as masks_mod
 from ..workspace import Workspace
 
@@ -53,6 +53,7 @@ class UiSession(QObject):
     sourcesChanged = Signal()
     pipelineChanged = Signal(str)                   # reason: "opened" or the step key that changed
     stepFinished = Signal(str, object)              # step key, {"ok", "log", ...} (colour step)
+    labChanged = Signal(str, str, object)           # step key, event, candidate uid or None
     message = Signal(str)
     busy = Signal(bool)
 
@@ -73,6 +74,18 @@ class UiSession(QObject):
         self._run_futures = {}
         self._lock = threading.Lock()
         self.ws.listeners.append(self._on_workspace_event)
+        from ..adapters.rcastro import RcAstroAdapter
+        self.rcastro = RcAstroAdapter(settings.tool_path("rcastro"))
+        self.lab_env = labs.ToolEnv(lambda: self.ws.siril, lambda: self.rcastro)
+        self.lab_queue = labs.RunQueue()
+        self.lab_queue.listeners.append(lambda: self.bus.call.emit((self._lab_event, ("", "queue", None))))
+        self.labs: dict[str, labs.Lab] = {}
+        self.lab_apply: dict[str, object] = {}
+        for key in labs.STEPS:
+            lab = labs.Lab(key, self.lab_env, self.lab_queue)
+            lab.add_defaults()
+            lab.listeners.append(lambda e, u, k=key: self.bus.call.emit((self._lab_event, (k, e, u))))
+            self.labs[key] = lab
 
     # ------------------------------------------------------------- jobs
     def submit(self, fn, *args, on_done=None, on_error=None, track=True):
@@ -323,6 +336,77 @@ class UiSession(QObject):
             if self.set_stage(key, stage, expected_input=inp) and note:
                 self.message.emit(f"{stage.label} ({note}).")
         self.submit(job, on_done=done)
+
+    # -------------------------------------------------------------- labs
+    def _lab_event(self, arg):
+        self.labChanged.emit(*arg)
+
+    def set_rcastro(self, exe: str | None):
+        from ..adapters.rcastro import RcAstroAdapter
+        self.rcastro = RcAstroAdapter(exe)
+        self.lab_env.refresh()
+
+    def sync_lab(self, key: str):
+        """Point the lab of ``key`` at the step's current input (resets it when the input changed)."""
+        lab = self.labs[key]
+        inp = self.pipeline.input_for(key)
+        data = inp.data if inp is not None else None
+        if lab.data is not data:
+            lab.set_input(data, inp.header if inp is not None else None)
+        return inp
+
+    def apply_lab(self, key: str, c) -> bool:
+        """Run lab candidate ``c`` on the full input of ``key`` and store the result."""
+        from .. import __version__
+        from ..adapters.base import RunContext
+        lab = self.labs[key]
+        inp = self.sync_lab(key)
+        if inp is None or c is None or key in self.lab_apply:
+            return False
+        ok, msg = lab.status(c)
+        if not ok:
+            self.message.emit(f"{c.label}: {msg}")
+            return False
+        ctx = RunContext()
+        self.lab_apply[key] = ctx
+        title = workflow.step(key).title
+        self.message.emit(f"{title}: running {c.label} on the full image ...")
+        self.labChanged.emit(key, "apply", c.uid)
+
+        def job():
+            return lab.apply(c, ctx)
+
+        def done(result):
+            self.lab_apply.pop(key, None)
+            out, res = result
+            hdr = inp.header.copy() if inp.header is not None else None
+            if hdr is not None:
+                hdr.add_history(f"AstroLab {__version__} {title.lower()}: {c.label}")
+            meta = dict(inp.meta)
+            meta[key] = labs.stage_meta(lab, c, res)
+            stage = workflow.Stage(out, hdr, inp.name, f"{title}: {c.label}", path=inp.path,
+                                   starless=inp.starless, meta=meta)
+            self.labChanged.emit(key, "applied", c.uid)
+            self.set_stage(key, stage, expected_input=inp)
+
+        def failed(e):
+            self.lab_apply.pop(key, None)
+            self.labChanged.emit(key, "applied", None)
+            self.message.emit(f"{title}: full-image run cancelled." if ctx.cancel.is_set()
+                              else f"{title}: {c.label} failed: {e}")
+        self.submit(job, on_done=done, on_error=failed)
+        return True
+
+    def cancel_lab_apply(self, key: str):
+        ctx = self.lab_apply.get(key)
+        if ctx is not None:
+            ctx.cancel.set()
+
+    def shutdown_labs(self):
+        for lab in self.labs.values():
+            lab.cancel_all()
+        for ctx in list(self.lab_apply.values()):
+            ctx.cancel.set()
 
     def export_stage(self, stage, path: str, on_done=None):
         """Write a stage as standard (bottom-up) float32 FITS, so that a plate solution in the

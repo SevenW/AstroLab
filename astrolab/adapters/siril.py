@@ -9,6 +9,11 @@ Siril has two background-extraction methods, both run by the ``subsky`` command 
 * automatic, sample-free: iterative robust fit with structure protection (``subsky -auto ...``,
   Siril 1.5).  The whole image is fitted, so the black stacking border must be cropped first.
 
+The deconvolution and noise labs run ``makepsf`` + ``rl`` / ``sb`` / ``wiener``, ``denoise`` and
+Python scripts from the official siril-scripts repository (``pyscript``, Siril 1.4+) in 32-bit
+float (``set32bits``); Cosmic Clarity and VeraLux Silentium go through AstroLab's small launchers in
+:mod:`astrolab.sirilscripts`, which also run in Siril's Python.
+
 Colour calibration runs ``platesolve`` (when the image has no WCS solution) and ``spcc``
 (spectrophotometric colour calibration against Gaia spectra, Siril 1.4+).
 
@@ -17,6 +22,8 @@ with spaces cannot break it and nothing is written next to the user's files.
 """
 from __future__ import annotations
 
+import glob
+import json
 import os
 import re
 import time
@@ -34,6 +41,8 @@ MIN_VERSION_SPCC = (1, 4, 0)
 SPCC_LISTS = ("monosensor", "redfilter", "greenfilter", "bluefilter", "oscsensor", "oscfilter", "osclpf",
               "whiteref")
 PLATESOLVE_MODES = ("auto", "always", "never")
+MIN_VERSION_LAB = (1, 2, 0)
+MIN_VERSION_PYSCRIPT = (1, 4, 0)
 
 
 @dataclass
@@ -272,6 +281,164 @@ def locate() -> str | None:
     return find_executable(("siril-cli",), "ASTROLAB_SIRIL", dirs)
 
 
+def lab_script(commands: list[str], need: tuple = MIN_VERSION_LAB) -> str:
+    """32-bit script: load ``in.fit``, run ``commands``, save ``out``."""
+    return "\n".join([f"requires {'.'.join(map(str, need))}", "set32bits", "load in.fit", *commands,
+                      "save out"]) + "\n"
+
+
+def scripts_roots() -> list[str]:
+    """Folders that may hold Siril's local copy of the siril-scripts repository, followed by the
+    script folders listed in Siril's preferences."""
+    from .. import settings
+    roots = []
+    for value in (os.environ.get("ASTROLAB_SIRIL_SCRIPTS"), settings.folder_path("siril_scripts")):
+        if value:
+            roots.append(value)
+    home = os.path.expanduser("~")
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        roots += [os.path.join(local, "siril-scripts"), os.path.join(local, "siril", "siril-scripts")]
+    if os.environ.get("APPDATA"):
+        roots.append(os.path.join(os.environ["APPDATA"], "siril-scripts"))
+    roots += [os.path.join(home, "Library", "Application Support", "org.siril.Siril", "siril-scripts"),
+              os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"),
+                           "siril-scripts"),
+              os.path.join(home, ".var", "app", "org.siril.Siril", "data", "siril-scripts")]
+    roots += config_script_paths()
+    seen, out = set(), []
+    for r in roots:
+        k = os.path.normcase(os.path.abspath(r))
+        if k not in seen and os.path.isdir(r):
+            seen.add(k)
+            out.append(r)
+    return out
+
+
+def config_dirs() -> list[str]:
+    """Folders that may hold Siril's preferences (``config.ini``, ``config.<major>.<minor>.ini``)."""
+    home = os.path.expanduser("~")
+    dirs = [os.path.join(os.environ["LOCALAPPDATA"], "siril")] if os.environ.get("LOCALAPPDATA") else []
+    return dirs + [os.path.join(home, "Library", "Application Support", "org.siril.Siril", "siril"),
+                   os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "siril"),
+                   os.path.join(home, ".var", "app", "org.siril.Siril", "config", "siril")]
+
+
+def _keyfile_list(value: str) -> list[str]:
+    """A GLib key-file string list (``a;b;``, with ``\\;``, ``\\\\`` and ``\\s`` escapes)."""
+    escapes = {"s": " ", "n": "\n", "t": "\t", "r": "\r"}
+    items, cur, i = [], [], 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\" and i + 1 < len(value):
+            cur.append(escapes.get(value[i + 1], value[i + 1]))
+            i += 2
+            continue
+        if ch == ";":
+            items.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    items.append("".join(cur))
+    return [x.strip() for x in items if x.strip()]
+
+
+def config_script_paths(dirs: list[str] | None = None) -> list[str]:
+    """The script folders of Siril's preferences (``script_path``), most recently written config first."""
+    files = []
+    for d in (dirs if dirs is not None else config_dirs()):
+        try:
+            names = os.listdir(d)
+        except OSError:
+            continue
+        files += [os.path.join(d, n) for n in names if re.fullmatch(r"config(\.\d+\.\d+)?\.ini", n)]
+    files.sort(key=lambda f: os.stat(f).st_mtime if os.path.exists(f) else 0.0, reverse=True)
+    out = []
+    for f in files:
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if line.startswith("script_path="):
+                        out += [p for p in _keyfile_list(line.split("=", 1)[1].rstrip("\r\n")) if p not in out]
+        except OSError:
+            continue
+    return out
+
+
+def data_dirs() -> list[str]:
+    """Folders that may be Siril's user-data folder (sirilpy ``get_siril_userdatadir``)."""
+    home = os.path.expanduser("~")
+    dirs = [os.path.join(os.environ["LOCALAPPDATA"], "siril")] if os.environ.get("LOCALAPPDATA") else []
+    return dirs + [os.path.join(home, "Library", "Application Support", "org.siril.Siril", "siril"),
+                   os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "siril"),
+                   os.path.join(home, ".var", "app", "org.siril.Siril", "data", "siril")]
+
+
+# AI4 networks of siril-scripts' CosmicClarity_Native.py that a mode cannot run without (.pth or .onnx)
+CC_MODELS = {"sharpen": ("deep_sharp_stellar_AI4", "deep_nonstellar_sharp_conditional_psf_AI4"),
+             "denoise": ("deep_denoise_mono_AI4",)}
+
+
+def has_cc_models(folder: str, mode: str) -> bool:
+    return all(any(os.path.isfile(os.path.join(folder, n + ext)) for ext in (".pth", ".onnx"))
+               for n in CC_MODELS[mode])
+
+
+def cc_models_candidates() -> list[str]:
+    """Folders that may hold Cosmic Clarity's AI4 models, in order of preference: AstroLab's setting,
+    the folder chosen on the Models tab of CosmicClarity_Native.py, that script's default folder in
+    Siril's user data, then SetiAstroSuite Pro's models."""
+    from .. import settings
+    out = [settings.folder_path("cc_models") or ""]
+    for d in config_dirs():
+        try:
+            with open(os.path.join(d, "CosmicClarity_Native", "settings.json"), encoding="utf-8") as fh:
+                out.append(str(json.load(fh).get("models_dir_override") or ""))
+        except (OSError, ValueError, AttributeError):
+            pass
+    out += [os.path.join(d, "cosmic_clarity") for d in data_dirs()]
+    home = os.path.expanduser("~")
+    bases = [os.path.join(os.environ[v], "SASpro") for v in ("LOCALAPPDATA", "APPDATA") if os.environ.get(v)]
+    bases += [os.path.join(home, "Library", "Application Support", "SASpro"),
+              os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"), "SASpro")]
+    for b in bases:
+        out += sorted(glob.glob(os.path.join(glob.escape(b), "runtime", "*", "models")), reverse=True)
+        out.append(os.path.join(b, "models"))
+    return [d for d in out if d]
+
+
+def cc_models_dir(mode: str, candidates: list[str] | None = None) -> str | None:
+    """The first folder holding the Cosmic Clarity AI4 models of ``mode`` (sharpen | denoise)."""
+    for d in (candidates if candidates is not None else cc_models_candidates()):
+        if os.path.isdir(d) and has_cc_models(d, mode):
+            return d
+    return None
+
+
+def find_script(name: str, roots: list[str] | None = None, max_depth: int = 4) -> str | None:
+    """Path of a siril-scripts file by name (case-insensitive), searching ``roots`` breadth-first."""
+    want = name.lower()
+    for root in (roots if roots is not None else scripts_roots()):
+        base = root.rstrip("\\/").count(os.sep)
+        for d, dirs, files in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+            if d.count(os.sep) - base >= max_depth:
+                dirs[:] = []
+            for f in files:
+                if f.lower() == want:
+                    return os.path.join(d, f)
+    return None
+
+
+def script_problem(text: str) -> str:
+    """The most informative error lines of a failed Python script run (empty if none)."""
+    lines = [ln[5:] if ln.startswith("log: ") else ln for ln in text.splitlines()]
+    keep = [ln.strip() for ln in lines if re.search(r"Traceback|Error|error:|ERROR|failed|not found|No module",
+                                                    ln)]
+    return "\n".join(keep[-6:])
+
+
 def script_text(spec, version: tuple | None) -> str:
     modern = spec.method == "auto" or version is None or version >= MIN_VERSION_AUTO
     args = spec.args(version) if spec.method == "samples" else spec.args()
@@ -392,6 +559,27 @@ class SirilAdapter:
         return RunResult(out.astype(np.float32), None, "none", SUBTRACT,
                          "Siril " + ".".join(map(str, v)) if v else "Siril", time.perf_counter() - t0, warnings, text,
                          out_header, script)
+
+    def run_lab(self, inp: np.ndarray, header, commands: list[str], ctx: RunContext,
+                need: tuple = MIN_VERSION_LAB, what: str = "This tool", must_change: bool = False) -> RunResult:
+        """Run lab commands on ``inp`` in 32-bit float.  With ``must_change``, an output identical
+        to the input (a Python script that failed without stopping Siril) is an error."""
+        self._require(need, what, ctx)
+        script = lab_script(commands, need)
+        t0 = time.perf_counter()
+        out, _, text = self._run_script(inp, header, script, ctx)
+        if out.shape[0] == 1 and inp.shape[0] == 3:
+            out = np.repeat(out, 3, axis=0)
+        out, note, _ = match_orientation(inp, out)
+        out = out.astype(np.float32)
+        if must_change and np.array_equal(out, inp.astype(np.float32)):
+            err = ToolError(f"{what} left the image unchanged" + (f":\n{script_problem(text)}"
+                                                                   if script_problem(text) else ""))
+            err.log = text
+            raise err
+        v = self._version
+        return RunResult(out, None, "none", SUBTRACT, "Siril " + ".".join(map(str, v)) if v else "Siril",
+                         time.perf_counter() - t0, [note] if note else [], text, None, script)
 
     def spcc_lists(self, ctx: RunContext | None = None) -> dict[str, list[str]]:
         """Sensor, filter and white-reference names known to this Siril (``spcc_list``)."""
