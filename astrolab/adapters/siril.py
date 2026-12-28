@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 AstroLab contributors
-"""Siril background extraction through ``siril-cli``.
+"""Siril through ``siril-cli``: background extraction and colour calibration.
 
 Siril has two background-extraction methods, both run by the ``subsky`` command (Siril docs):
 
@@ -8,6 +8,9 @@ Siril has two background-extraction methods, both run by the ``subsky`` command 
   (``subsky -rbf ...`` or ``subsky <degree> ...``);
 * automatic, sample-free: iterative robust fit with structure protection (``subsky -auto ...``,
   Siril 1.5).  The whole image is fitted, so the black stacking border must be cropped first.
+
+Colour calibration runs ``platesolve`` (when the image has no WCS solution) and ``spcc``
+(spectrophotometric colour calibration against Gaia spectra, Siril 1.4+).
 
 Each job runs in its own temporary folder with an explicit argument list (no shell), so file names
 with spaces cannot break it and nothing is written next to the user's files.
@@ -27,6 +30,10 @@ from .base import Cancelled, RunContext, RunResult, TempDir, ToolError, find_exe
 
 MIN_VERSION_SAMPLE = (1, 2, 0)
 MIN_VERSION_AUTO = (1, 5, 0)
+MIN_VERSION_SPCC = (1, 4, 0)
+SPCC_LISTS = ("monosensor", "redfilter", "greenfilter", "bluefilter", "oscsensor", "oscfilter", "osclpf",
+              "whiteref")
+PLATESOLVE_MODES = ("auto", "always", "never")
 
 
 @dataclass
@@ -105,6 +112,155 @@ def spec_to_dict(spec) -> dict:
     return {"method": spec.method, **asdict(spec)}
 
 
+@dataclass
+class SpccSpec:
+    """Plate solve (when needed) and spectrophotometric colour calibration (``spcc``, Siril 1.4+).
+
+    Empty names leave the choice to Siril's own SPCC preferences.
+    """
+    platesolve: str = "auto"        # auto (only without a WCS solution) | always | never
+    center: str = ""                # optional "ra,dec" for the plate solve
+    focal: float = 0.0              # mm; 0 = from the image header / Siril settings
+    pixelsize: float = 0.0          # micron; 0 = from the image header / Siril settings
+    sensor_type: str = "mono"       # mono | osc
+    monosensor: str = ""
+    rfilter: str = ""
+    gfilter: str = ""
+    bfilter: str = ""
+    oscsensor: str = ""
+    oscfilter: str = ""
+    osclpf: str = ""
+    whiteref: str = "Average Spiral Galaxy"
+    catalog: str = ""               # "" (automatic) | gaia | localgaia
+    limitmag: str = ""              # "" | "+1" | "-0.5" | "14"
+
+    def validate(self) -> None:
+        if self.platesolve not in PLATESOLVE_MODES:
+            raise ToolError(f"plate solve mode must be one of {', '.join(PLATESOLVE_MODES)}")
+        if self.sensor_type not in ("mono", "osc"):
+            raise ToolError("sensor type must be mono or osc")
+        if self.catalog not in ("", "gaia", "localgaia"):
+            raise ToolError("SPCC catalogue must be automatic, gaia or localgaia")
+        for name, value in asdict(self).items():
+            if isinstance(value, str) and any(ch in value for ch in '"\r\n'):
+                raise ToolError(f"{name} must not contain quotes or line breaks")
+        for name in ("focal", "pixelsize"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= value < 1e6:
+                raise ToolError(f"{name} must be a non-negative number")
+        if self.limitmag and not re.fullmatch(r"[+-]?\d+(\.\d+)?", self.limitmag):
+            raise ToolError("limit magnitude must be a number, optionally with + or -")
+        if self.center and not re.fullmatch(r"[^,\s]+,[^,\s]+", self.center.replace(" ", "")):
+            raise ToolError("plate solve centre must be 'ra,dec'")
+
+    def platesolve_args(self, force: bool) -> list[str]:
+        a = []
+        if force:
+            a.append("-force")
+        if self.center:
+            a.append(self.center.replace(" ", ""))
+        if self.focal:
+            a.append(f"-focal={self.focal:g}")
+        if self.pixelsize:
+            a.append(f"-pixelsize={self.pixelsize:g}")
+        return a
+
+    def spcc_args(self) -> list[str]:
+        pairs = [("limitmag", self.limitmag), ("catalog", self.catalog)]
+        if self.sensor_type == "mono":
+            pairs += [("monosensor", self.monosensor), ("rfilter", self.rfilter), ("gfilter", self.gfilter),
+                      ("bfilter", self.bfilter)]
+        else:
+            pairs += [("oscsensor", self.oscsensor), ("oscfilter", self.oscfilter), ("osclpf", self.osclpf)]
+        pairs.append(("whiteref", self.whiteref))
+        return [_quote(f"-{k}={v}") for k, v in pairs if v]
+
+
+def _quote(arg: str) -> str:
+    """Siril script quoting: the whole argument is quoted when it contains a space."""
+    return f'"{arg}"' if " " in arg else arg
+
+
+def spcc_script(spec: SpccSpec, solved: bool) -> str:
+    """Siril script that plate-solves ``in.fit`` when needed, runs SPCC and saves ``out``."""
+    spec.validate()
+    if spec.platesolve == "never" and not solved:
+        raise ToolError("the image has no plate solution: choose 'if needed' or 'always' for the plate solve")
+    lines = ["requires 1.4.0", "load in.fit"]
+    if spec.platesolve == "always" or (spec.platesolve == "auto" and not solved):
+        lines.append(" ".join(["platesolve"] + spec.platesolve_args(force=spec.platesolve == "always")))
+    lines += [" ".join(["spcc"] + spec.spcc_args()), "save out"]
+    return "\n".join(lines) + "\n"
+
+
+def parse_spcc_summary(text: str) -> dict:
+    """Key numbers from a plate solve + SPCC log (missing entries are left out)."""
+    lines = [ln[5:].strip() for ln in text.splitlines() if ln.startswith("log: ")]
+    out: dict = {}
+    section = None
+    for line in lines:
+        if line.startswith("White balance factors"):
+            section = "white_balance"
+        elif line.startswith("Background reference"):
+            section = "background"
+        m = re.fullmatch(r"([KB])([012]):\s*([-+0-9.eE]+)", line)
+        if m and section:
+            out.setdefault(section, [None, None, None])[int(m.group(2))] = float(m.group(3))
+            continue
+        for key, pattern in (("resolution", r"Resolution:\s*([0-9.]+) arcsec/px"),
+                             ("focal", r"Focal length:\s*([0-9.]+) mm"),
+                             ("center", r"Image center: (.+)"),
+                             ("rotation", r"Up is ([-+0-9.]+) deg"),
+                             ("stars", r"Found a solution for color calibration using (\d+) stars"),
+                             ("sensor", r"SPCC will use (.+)")):
+            m = re.search(pattern, line)
+            if m:
+                out[key] = m.group(1).strip()
+        if "solve succeeded" in line:
+            out["solved"] = True
+        if line.startswith("Spectrophotometric Color Calibration succeeded"):
+            out["calibrated"] = True
+    if "sensor" in out:
+        sensor = out["sensor"].replace(" senor ", " sensor ")      # Siril 1.4 typo
+        out["sensor"] = sensor + '"' if sensor.count('"') % 2 else sensor     # Siril drops the last quote
+    return out
+
+
+def log_lines(text: str) -> str:
+    """Siril's ``log:`` lines only (drops progress chatter)."""
+    return "\n".join(ln[5:] for ln in text.splitlines() if ln.startswith("log: "))
+
+
+def parse_spcc_lists(text: str, kinds=SPCC_LISTS) -> dict[str, list[str]]:
+    """Names printed by consecutive ``spcc_list <kind>`` commands (in ``kinds`` order)."""
+    out: dict[str, list[str]] = {}
+    current = None
+    heading = False
+    index = -1
+    for raw in text.splitlines():
+        if not raw.startswith("log: "):
+            continue
+        line = raw[5:].strip()
+        if line.startswith("Running command: spcc_list"):
+            index += 1
+            current = kinds[index] if index < len(kinds) else None
+            heading = True
+            if current:
+                out[current] = []
+            continue
+        if line.startswith(("Running command:", "Setting CWD", "Script execution", "Total execution")):
+            current = None
+            continue
+        if current is None:
+            continue
+        if heading:
+            heading = False
+            continue
+        if line:
+            out[current].append(line)
+    return out
+
+
 def parse_version(text: str) -> tuple[int, int, int] | None:
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", text)
     return tuple(int(x) for x in m.groups()) if m else None
@@ -177,23 +333,30 @@ class SirilAdapter:
         if spec.method == "samples":
             spec.args(v)
 
+    def _run_script(self, inp: np.ndarray, header, script: str, ctx: RunContext, roworder: str = "TOP-DOWN"):
+        """Write ``in.fit``, run ``script`` in a private folder and load ``out``: (data, header, log)."""
+        with TempDir(ctx.workdir_root) as d:
+            fileio.write_fits(os.path.join(d, "in.fit"), inp, header, roworder=roworder)
+            with open(os.path.join(d, "script.ssf"), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(script)
+            code, text = run_process([self.exe, "-d", d, "-s", "script.ssf"], d, ctx)
+            out_path = next((os.path.join(d, n) for n in ("out.fit", "out.fits", "out.fts")
+                             if os.path.isfile(os.path.join(d, n))), None)
+            if out_path is None or code != 0:
+                tail = "\n".join(text.strip().splitlines()[-12:])
+                err = ToolError(f"Siril failed (exit {code}):\n{tail}")
+                err.log = text
+                raise err
+            img = fileio.load(out_path)
+        return img.data, img.meta.get("header"), text
+
     def run(self, inp: np.ndarray, spec, ctx: RunContext, header=None) -> RunResult:
         ok, msg = self.available()
         if not ok:
             raise ToolError(msg)
         self.check_spec(spec, ctx)
         t0 = time.perf_counter()
-        with TempDir(ctx.workdir_root) as d:
-            fileio.write_fits(os.path.join(d, "in.fit"), inp, header)
-            with open(os.path.join(d, "script.ssf"), "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(script_text(spec, self._version))
-            code, text = run_process([self.exe, "-d", d, "-s", "script.ssf"], d, ctx)
-            out_path = next((os.path.join(d, n) for n in ("out.fit", "out.fits", "out.fts")
-                             if os.path.isfile(os.path.join(d, n))), None)
-            if out_path is None or code != 0:
-                tail = "\n".join(text.strip().splitlines()[-12:])
-                raise ToolError(f"Siril failed (exit {code}):\n{tail}")
-            out = fileio.load(out_path).data
+        out, _, text = self._run_script(inp, header, script_text(spec, self._version), ctx)
         out, note, _ = match_orientation(inp, out)
         warnings = [note] if note else []
         if spec.method == "auto":
@@ -202,3 +365,43 @@ class SirilAdapter:
         return RunResult(out.astype(np.float32), None, "derived", spec.mode,
                          "Siril " + ".".join(map(str, v)) if v else "Siril",
                          time.perf_counter() - t0, warnings, text)
+
+    def _require(self, need: tuple, what: str, ctx: RunContext | None = None) -> None:
+        ok, msg = self.available()
+        if not ok:
+            raise ToolError(msg)
+        v = self.version(ctx)
+        if v is not None and v < need:
+            raise ToolError(f"{what} needs Siril {'.'.join(map(str, need))}+, found {'.'.join(map(str, v))}")
+
+    def run_spcc(self, inp: np.ndarray, header, spec: SpccSpec, ctx: RunContext) -> RunResult:
+        """Plate solve (if needed) and SPCC.  ``RunResult.model`` is unused; the solved header is
+        returned in ``RunResult.header``."""
+        from ..workflow import has_wcs
+
+        self._require(MIN_VERSION_SPCC, "SPCC", ctx)
+        if inp.shape[0] != 3:
+            raise ToolError("SPCC needs an RGB image")
+        script = spcc_script(spec, has_wcs(header))
+        t0 = time.perf_counter()
+        # standard bottom-up rows: with TOP-DOWN input the plate solve flips the image and its WCS
+        out, out_header, text = self._run_script(inp, header, script, ctx, roworder="BOTTOM-UP")
+        out, note, _ = match_orientation(inp, out)
+        warnings = [note] if note else []
+        v = self._version
+        return RunResult(out.astype(np.float32), None, "none", SUBTRACT,
+                         "Siril " + ".".join(map(str, v)) if v else "Siril", time.perf_counter() - t0, warnings, text,
+                         out_header, script)
+
+    def spcc_lists(self, ctx: RunContext | None = None) -> dict[str, list[str]]:
+        """Sensor, filter and white-reference names known to this Siril (``spcc_list``)."""
+        ctx = ctx or RunContext()
+        self._require(MIN_VERSION_SPCC, "SPCC", ctx)
+        script = "requires 1.4.0\n" + "".join(f"spcc_list {k}\n" for k in SPCC_LISTS)
+        with TempDir(ctx.workdir_root) as d:
+            with open(os.path.join(d, "list.ssf"), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(script)
+            code, text = run_process([self.exe, "-d", d, "-s", "list.ssf"], d, ctx, timeout=120)
+        if code != 0:
+            raise ToolError(f"Siril spcc_list failed (exit {code})")
+        return parse_spcc_lists(text)

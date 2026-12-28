@@ -12,11 +12,12 @@ import os
 import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
-from .. import display
+from .. import display, fileio, workflow
 from .. import masks as masks_mod
 from ..workspace import Workspace
 
@@ -50,12 +51,18 @@ class UiSession(QObject):
     candidateUpdated = Signal(int)
     masksChanged = Signal()
     sourcesChanged = Signal()
+    pipelineChanged = Signal(str)                   # reason: "opened" or the step key that changed
+    stepFinished = Signal(str, object)              # step key, {"ok", "log", ...} (colour step)
     message = Signal(str)
     busy = Signal(bool)
 
     def __init__(self):
         super().__init__()
         self.ws = Workspace()
+        self.pipeline = workflow.Pipeline()
+        self.auto_crop = True
+        self.crop_margin = 0
+        self.spcc_ctx = None
         self.bus = Bus()
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="astrolab")
         self.stretch: display.Stretch | None = None
@@ -105,8 +112,9 @@ class UiSession(QObject):
                 self._generation += 1
                 self._building.clear()
                 self.sources.clear()
-            self.stretch = display.make_stretch(self.ws.input)
-            self.source(INPUT, "corrected")
+            self.stretch = display.make_stretch(self.ws.input) if self.ws.input is not None else None
+            if self.ws.input is not None:
+                self.source(INPUT, "corrected")
             self.imageChanged.emit()
         elif event == "masks":
             self._drop_sources(modes=("patches",))
@@ -138,21 +146,220 @@ class UiSession(QObject):
         if not self._can_open():
             return
         self.message.emit(f"Loading {os.path.basename(path)} ...")
-        self.submit(self.ws.load, path, on_done=lambda _: self.message.emit(
-            f"Loaded {self.ws.name}: {self.ws.input.shape[2]}x{self.ws.input.shape[1]}x{self.ws.input.shape[0]}; "
-            f"analysis 1/{self.ws.masks.factor}"))
+        self.submit(self._open_file, path, on_done=self._loaded)
 
     def open_demo(self):
         if not self._can_open():
             return
         from ..synth import make_field
         f = make_field((900, 1300), seed=1)
-        self.submit(self.ws.set_image, f.image, None, "synthetic demo", "")
+        self.submit(self._start, f.image, None, "synthetic demo", "", on_done=self._loaded)
 
     def open_array(self, data, name: str = "Siril image"):
         if not self._can_open():
             return
-        self.submit(self.ws.set_image, data, None, name, "")
+        self.submit(self._start, data, None, name, "", on_done=self._loaded)
+
+    def _open_file(self, path: str):
+        img = fileio.load(path)
+        return self._start(img.data, img.meta.get("header"), os.path.basename(path), path)
+
+    def _start(self, data, header, name: str, path: str):
+        """New original image: reset the workflow, crop the stacking edges automatically when enabled
+        and load the background-extraction step."""
+        if data.ndim != 3 or data.dtype != np.float32:
+            raise ValueError("input must be float32 (C, H, W)")
+        original = workflow.Stage(data, header, name, "Original", path=path)
+        self.pipeline.reset(original)
+        crop = None
+        if self.auto_crop:
+            crop = workflow.crop_stage(original, workflow.detect_crop(data, margin=self.crop_margin))
+            self.pipeline.set_output("crop", crop)
+        self._pipeline_event("opened")
+        if crop is not None:
+            self._load_bge(crop)
+        else:
+            self.ws.clear()
+        return crop
+
+    def _loaded(self, crop):
+        p = self.pipeline.original
+        if p is None:
+            return
+        size = f"{p.data.shape[2]}x{p.data.shape[1]}x{p.data.shape[0]}"
+        if crop is None:
+            self.message.emit(f"Loaded {p.name}: {size}. Set the crop, then apply it to start background extraction.")
+        else:
+            self.message.emit(f"Loaded {p.name}: {size}; {crop.label.lower()}; "
+                              f"analysis 1/{self.ws.masks.factor}")
+
+    def _load_bge(self, stage):
+        self.ws.set_image(stage.data, stage.header, stage.name, stage.path)
+
+    def _pipeline_event(self, reason: str):
+        self.bus.call.emit((self.pipelineChanged.emit, reason))
+
+    # ---------------------------------------------------------- workflow
+    def apply_crop(self, box):
+        """Crop the original (``None`` keeps the full image) and restart background extraction."""
+        if self.pipeline.original is None or not self._can_open():
+            return
+
+        def job():
+            original = self.pipeline.original
+            _, h, w = original.data.shape
+            stage = workflow.crop_stage(original, box or workflow.CropBox(0, 0, w, h))
+            self.pipeline.set_output("crop", stage)
+            self._pipeline_event("crop")
+            self._load_bge(stage)
+            return stage
+        self.submit(job, on_done=lambda s: self.message.emit(f"{s.label}. Background extraction restarted."))
+
+    def accept_candidate(self, c) -> bool:
+        """Use a finished background-extraction candidate as the input of the next step."""
+        if self.pipeline.original is None or c is None or not c.ok:
+            self.message.emit("Select a finished candidate first.")
+            return False
+        from .. import __version__
+        hdr = self.ws.header.copy() if self.ws.header is not None else None
+        if hdr is not None:
+            hdr.add_history(f"AstroLab {__version__} background extraction: {c.label}")
+        stage = workflow.Stage(c.output, hdr, self.ws.name, f"Background: {c.label}", path=self.ws.path,
+                               meta={"candidate": c.settings_id, "uid": c.uid, "tool": c.tool,
+                                     "params": dict(c.params), "strength": c.strength})
+        self.set_stage("bge", stage)
+        return True
+
+    def set_stage(self, key: str, stage, expected_input=None) -> bool:
+        """Store a step result.  With ``expected_input``, a result computed from an input that has
+        since been replaced is discarded."""
+        if expected_input is not None and self.pipeline.input_for(key) is not expected_input:
+            self.message.emit(f"{workflow.step(key).title}: the input changed while it ran; result discarded.")
+            return False
+        dropped = self.pipeline.set_output(key, stage)
+        if dropped:
+            names = ", ".join(workflow.step(k).title for k in dropped)
+            self.message.emit(f"{stage.label}. Later results were reset: {names}.")
+        else:
+            self.message.emit(f"{stage.label}.")
+        self.pipelineChanged.emit(key)
+        return True
+
+    def skip_step(self, key: str):
+        if self.pipeline.original is None:
+            return
+        if key == "crop":
+            self.apply_crop(None)
+            return
+        self.pipeline.skip(key)
+        self.message.emit(f"{workflow.step(key).title} skipped: the next step uses the unchanged image.")
+        self.pipelineChanged.emit(key)
+
+    def clear_step(self, key: str):
+        if self.pipeline.clear_output(key):
+            self.message.emit(f"{workflow.step(key).title} result removed.")
+            self.pipelineChanged.emit(key)
+
+    def run_spcc(self, spec) -> bool:
+        """Plate solve (when needed) and SPCC with Siril on the colour step's input."""
+        from ..adapters.base import RunContext
+        from ..adapters.siril import log_lines, parse_spcc_summary
+        inp = self.pipeline.input_for("color")
+        if inp is None or self.spcc_ctx is not None:
+            return False
+        ctx = RunContext()
+        self.spcc_ctx = ctx
+        self.message.emit("Colour calibration: plate solve and SPCC running in Siril ...")
+
+        def job():
+            return self.ws.siril.run_spcc(inp.data, inp.header, spec, ctx)
+
+        def done(res):
+            self.spcc_ctx = None
+            summary = parse_spcc_summary(res.log)
+            meta = dict(inp.meta, spcc=summary, script=res.script, warnings=list(res.warnings))
+            stage = workflow.Stage(res.output, res.header, inp.name, "Colour calibrated (Siril SPCC)",
+                                   path=inp.path, starless=None, meta=meta)
+            self.stepFinished.emit("color", {"ok": True, "log": log_lines(res.log), "summary": summary,
+                                             "script": res.script, "runtime": res.runtime_s})
+            self.set_stage("color", stage, expected_input=inp)
+
+        def failed(e):
+            self.spcc_ctx = None
+            log = getattr(e, "log", "") or "\n".join(ctx.log)
+            self.stepFinished.emit("color", {"ok": False, "error": str(e), "log": log_lines(log) or log})
+            self.message.emit("Colour calibration cancelled." if ctx.cancel.is_set()
+                              else f"Colour calibration failed: {e}")
+        self.submit(job, on_done=done, on_error=failed)
+        return True
+
+    def cancel_spcc(self):
+        if self.spcc_ctx is not None:
+            self.spcc_ctx.cancel.set()
+
+    def import_step(self, key: str, path: str, starless: bool = False):
+        """Load a file processed elsewhere as the result of ``key`` (or as the starless layer)."""
+        inp = self.pipeline.input_for(key)
+        if inp is None:
+            return
+        from ..adapters.base import match_orientation
+
+        def job():
+            img = fileio.load(path)
+            data = img.data
+            if data.shape[0] != inp.data.shape[0] and data.shape[0] == 1:
+                data = np.repeat(data, inp.data.shape[0], axis=0)
+            data, note, _ = match_orientation(inp.data, data)
+            name = os.path.basename(path)
+            if starless:
+                return replace(inp, label=f"Starless layer: {name}", starless=data,
+                               meta=dict(inp.meta, starless_path=path)), note
+            hdr = img.meta.get("header") or inp.header
+            return workflow.Stage(data, hdr, inp.name, f"{workflow.step(key).title}: {name}", path=path,
+                                  starless=inp.starless, meta=dict(inp.meta, imported=path)), note
+
+        def done(result):
+            stage, note = result
+            if self.set_stage(key, stage, expected_input=inp) and note:
+                self.message.emit(f"{stage.label} ({note}).")
+        self.submit(job, on_done=done)
+
+    def export_stage(self, stage, path: str, on_done=None):
+        """Write a stage as standard (bottom-up) float32 FITS, so that a plate solution in the
+        header stays valid for other programs."""
+        def job():
+            fileio.write_fits(path, stage.data, stage.header, roworder="BOTTOM-UP")
+            return path
+        self.submit(job, on_done=on_done or (lambda p: self.message.emit(f"Exported {p}")))
+
+    def export_final(self, folder: str, on_done=None):
+        """The linear result, its starless layer and a JSON record of the workflow, for StretchLab."""
+        final = self.pipeline.final()
+        if final is None:
+            return
+        history = self.pipeline.history()
+        stem = os.path.splitext(final.name)[0] or "image"
+
+        def job():
+            import json
+            from .. import __version__
+            os.makedirs(folder, exist_ok=True)
+            out = {"image": os.path.join(folder, f"{stem}_linear.fit")}
+            fileio.write_fits(out["image"], final.data, final.header, roworder="BOTTOM-UP")
+            if final.starless is not None:
+                out["starless"] = os.path.join(folder, f"{stem}_starless.fit")
+                fileio.write_fits(out["starless"], final.starless, final.header, roworder="BOTTOM-UP")
+            out["manifest"] = os.path.join(folder, f"{stem}_workflow.json")
+            record = {"astrolab": __version__, "source": self.pipeline.original.path or self.pipeline.original.name,
+                      "steps": [{"step": k, "result": label} for k, label in history],
+                      "files": {k: os.path.basename(v) for k, v in out.items() if k != "manifest"}}
+            spcc = final.meta.get("spcc")
+            if spcc:
+                record["spcc"] = spcc
+            with open(out["manifest"], "w", encoding="utf-8") as fh:
+                json.dump(record, fh, indent=2, default=str)
+            return out
+        self.submit(job, on_done=on_done or (lambda r: self.message.emit(f"Exported {r['image']}")))
 
     def run(self, c):
         if self.ws.input is None:

@@ -7,7 +7,7 @@ import json
 import os
 import tempfile
 
-_ENV = {"siril": "ASTROLAB_SIRIL", "graxpert": "ASTROLAB_GRAXPERT"}
+_ENV = {"siril": "ASTROLAB_SIRIL", "graxpert": "ASTROLAB_GRAXPERT", "stretchlab": "ASTROLAB_STRETCHLAB"}
 
 
 def path() -> str:
@@ -58,6 +58,10 @@ def set_tool_path(name: str, value: str) -> None:
 
 
 def set_comparison(value: dict) -> None:
+    set_section("comparison", value)
+
+
+def set_section(name: str, value) -> None:
     d = load(strict=True)
-    d["comparison"] = value
+    d[name] = value
     save(d)

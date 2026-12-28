@@ -45,6 +45,8 @@ class RunResult:
     runtime_s: float = 0.0
     warnings: list = field(default_factory=list)
     log: str = ""
+    header: object = None                  # FITS header of the output, for tools that change it
+    script: str = ""
 
 
 def find_executable(names, env_var: str | None = None, extra_dirs=()) -> str | None:

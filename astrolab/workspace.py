@@ -85,6 +85,15 @@ class Workspace:
         self.emit("image", None)
         self.emit("masks", self.masks)
 
+    def clear(self) -> None:
+        """No input: background extraction waits for the previous workflow step."""
+        with self.lock:
+            self.input, self.header, self.name, self.path = None, None, "", ""
+            self.candidates = []
+            self.regions = []
+            self.masks = None
+        self.emit("image", None)
+
     def set_regions(self, regions, params: masks_mod.MaskParams | None = None) -> None:
         """Rebuild masks from new protect/include/exclude regions and re-score every candidate."""
         with self.lock:

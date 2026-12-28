@@ -59,6 +59,27 @@ def qimage_level(src, lvl: int) -> QImage:
     return cache[lvl]
 
 
+def draw_source(p: QPainter, src, W: int, H: int, s: float, cx: float, cy: float) -> None:
+    """Draw the pyramid level of ``src`` that matches scale ``s`` (device px per full-res px),
+    centred on full-resolution image coordinate (cx, cy) in a W x H widget."""
+    per_px = s * src.scale                       # device px per level-0 source px
+    lvl = 0
+    if per_px < 1.0:
+        lvl = min(len(src.levels) - 1, int(math.floor(math.log2(1.0 / per_px) + 1e-9)))
+    step = src.scale * (2 ** lvl)                # full-res px per pixel of this level
+    img = qimage_level(src, lvl)
+    x0, y0 = (cx - W / 2 / s) / step, (cy - H / 2 / s) / step
+    x1, y1 = (cx + W / 2 / s) / step, (cy + H / 2 / s) / step
+    sx0, sy0 = max(0.0, x0), max(0.0, y0)
+    sx1, sy1 = min(float(img.width()), x1), min(float(img.height()), y1)
+    if sx1 <= sx0 or sy1 <= sy0:
+        return
+    dx0, dy0 = (sx0 - x0) / (x1 - x0) * W, (sy0 - y0) / (y1 - y0) * H
+    dx1, dy1 = (sx1 - x0) / (x1 - x0) * W, (sy1 - y0) / (y1 - y0) * H
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, per_px * (2 ** lvl) < 1.5)
+    p.drawImage(QRectF(dx0, dy0, dx1 - dx0, dy1 - dy0), img, QRectF(sx0, sy0, sx1 - sx0, sy1 - sy0))
+
+
 class TileView(QWidget):
     clicked = Signal(int)
     vertex = Signal(float, float)
@@ -112,7 +133,9 @@ class TileView(QWidget):
         ws = self.session.ws
         if ws.input is None:
             p.setPen(QColor(150, 150, 150))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Open an image (Ctrl+O)")
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                       "Apply or skip the crop step first" if self.session.pipeline.original is not None
+                       else "Open an image (Ctrl+O)")
             p.end()
             return
         key = self.display_key()
@@ -140,23 +163,7 @@ class TileView(QWidget):
 
     def _draw_source(self, p: QPainter, src):
         s, cx, cy = self.effective()
-        per_px = s * src.scale                       # device px per level-0 source px
-        lvl = 0
-        if per_px < 1.0:
-            lvl = min(len(src.levels) - 1, int(math.floor(math.log2(1.0 / per_px) + 1e-9)))
-        step = src.scale * (2 ** lvl)                # full-res px per pixel of this level
-        img = qimage_level(src, lvl)
-        W, H = self.width(), self.height()
-        x0, y0 = (cx - W / 2 / s) / step, (cy - H / 2 / s) / step
-        x1, y1 = (cx + W / 2 / s) / step, (cy + H / 2 / s) / step
-        sx0, sy0 = max(0.0, x0), max(0.0, y0)
-        sx1, sy1 = min(float(img.width()), x1), min(float(img.height()), y1)
-        if sx1 <= sx0 or sy1 <= sy0:
-            return
-        dx0, dy0 = (sx0 - x0) / (x1 - x0) * W, (sy0 - y0) / (y1 - y0) * H
-        dx1, dy1 = (sx1 - x0) / (x1 - x0) * W, (sy1 - y0) / (y1 - y0) * H
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, per_px * (2 ** lvl) < 1.5)
-        p.drawImage(QRectF(dx0, dy0, dx1 - dx0, dy1 - dy0), img, QRectF(sx0, sy0, sx1 - sx0, sy1 - sy0))
+        draw_source(p, src, self.width(), self.height(), s, cx, cy)
 
     def _draw_masks(self, p: QPainter):
         m = self.session.ws.masks

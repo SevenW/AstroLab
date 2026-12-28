@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from astrolab import fileio, inject, masks as M, surface, synth
+from astrolab import fileio, inject, masks as M, surface, synth, workflow
 from astrolab.adapters import graxpert, reference, siril
 from astrolab.adapters.base import Cancelled, RunContext, RunResult, ToolError, match_orientation
 from astrolab.metrics import bge
@@ -252,6 +252,48 @@ class SirilSpec(unittest.TestCase):
             with self.assertRaisesRegex(ToolError, "require 1.5.0"):
                 siril.script_text(spec, (1, 4, 6))
         self.assertEqual(siril.parse_version("siril 1.5.0-rc1 (x)"), (1, 5, 0))
+
+    def test_spcc_script_quotes_names_and_plate_solves_only_when_needed(self):
+        spec = siril.SpccSpec(monosensor="Sony IMX411/455/461/533/571", focal=265, catalog="localgaia")
+        txt = siril.spcc_script(spec, solved=False)
+        self.assertEqual(txt.splitlines(), [
+            "requires 1.4.0", "load in.fit", "platesolve -focal=265",
+            'spcc -catalog=localgaia "-monosensor=Sony IMX411/455/461/533/571" "-whiteref=Average Spiral Galaxy"',
+            "save out"])
+        self.assertNotIn("platesolve", siril.spcc_script(spec, solved=True))
+        self.assertIn("platesolve -force", siril.spcc_script(replace(spec, platesolve="always"), solved=True))
+        with self.assertRaisesRegex(ToolError, "no plate solution"):
+            siril.spcc_script(replace(spec, platesolve="never"), solved=False)
+        with self.assertRaisesRegex(ToolError, "quotes"):
+            siril.spcc_script(replace(spec, whiteref='x" -y'), solved=True)
+        osc = siril.SpccSpec(sensor_type="osc", oscsensor="ZWO ASI2600MC", monosensor="ignored")
+        line = siril.spcc_script(osc, solved=True).splitlines()[2]
+        self.assertIn('"-oscsensor=ZWO ASI2600MC"', line)
+        self.assertNotIn("monosensor", line)
+
+    def test_spcc_log_parsing(self):
+        log = "\n".join([
+            "log: Running command: spcc_list monosensor", "log: Mono Sensors", "log: Generic mono sensor",
+            "log: Sony IMX411/455/461/533/571", "log: Running command: spcc_list redfilter", "log: Red Filters",
+            "log: Astronomik R", "progress: 10%", "log: Script execution finished successfully."])
+        self.assertEqual(siril.parse_spcc_lists(log, ("monosensor", "redfilter")),
+                         {"monosensor": ["Generic mono sensor", "Sony IMX411/455/461/533/571"],
+                          "redfilter": ["Astronomik R"]})
+        run = "\n".join([   # excerpt of a Siril 1.4.6 run on M45
+            "log: Up is +177.91 deg CounterclockWise wrt. N", "log: Resolution:      2.986 arcsec/px",
+            "log: Focal length:  259.73 mm", "log: Siril solve succeeded.", "T", "progress: 0.46%",
+            'log: SPCC will use mono senor "Sony IMX411/455/461/533/571" and filters "ToupTek R" and "ToupTek B',
+            "log: Found a solution for color calibration using 1673 stars. Factors:",
+            "log: K0: 0.900", "log: White balance factors:", "log: K0: 0.922", "log: K1: 0.944", "log: K2: 1.000",
+            "log: Background reference:", "log: B0: +3.00079e-03", "log: B1: +2.14966e-03", "log: B2: +5.27129e-06",
+            "log: Spectrophotometric Color Calibration succeeded."])
+        s = siril.parse_spcc_summary(run)
+        self.assertEqual(s["white_balance"], [0.922, 0.944, 1.0])
+        self.assertAlmostEqual(s["background"][0], 3.00079e-3)
+        self.assertEqual((s["stars"], s["resolution"], s["focal"], s["rotation"]), ("1673", "2.986", "259.73", "+177.91"))
+        self.assertTrue(s["solved"] and s["calibrated"])
+        self.assertEqual(s["sensor"], 'mono sensor "Sony IMX411/455/461/533/571" and filters "ToupTek R" and "ToupTek B"')
+        self.assertNotIn("progress", siril.log_lines(run))
 
 
 FAKE_TOOL = r'''
@@ -692,6 +734,65 @@ class WorkspaceFlow(unittest.TestCase):
         self.assertTrue(c.ok, c.error)
         self.assertTrue(any("flipped" in w for w in c.warnings))
         self.assertEqual(c.model_source, "derived")
+
+
+class WorkflowCore(unittest.TestCase):
+    def test_detect_crop_removes_ragged_stacking_borders(self):
+        img = synth.make_field((200, 300), seed=3, stars=20).image
+        clean = workflow.detect_crop(img)
+        self.assertTrue(clean.is_full(300, 200))
+        img[:, :9, :] = 0
+        img[:, :, 290:] = 0
+        img[:, 9:60, :4] = 0                          # ragged: only part of the left edge is empty
+        box = workflow.detect_crop(img)
+        self.assertEqual(box.margins(300, 200), (4, 9, 10, 0))
+        self.assertFalse(workflow.empty_pixels(img[:, box.y0:box.y1, box.x0:box.x1]).any())
+        self.assertEqual(workflow.detect_crop(img, margin=3).margins(300, 200), (7, 12, 13, 3))
+
+    def test_crop_stage_strips_plate_solution(self):
+        from astropy.io import fits
+        hdr = fits.Header({"CTYPE1": "RA---TAN", "CRVAL1": 56.7, "CRVAL2": 24.1, "CD1_1": 1e-3, "FOCALLEN": 265})
+        self.assertTrue(workflow.has_wcs(hdr))
+        stage = workflow.Stage(np.ones((3, 64, 80), np.float32), hdr, "m45.fit")
+        out = workflow.crop_stage(stage, workflow.CropBox.from_margins(80, 64, 2, 3, 4, 5))
+        self.assertEqual(out.data.shape, (3, 56, 74))
+        self.assertEqual(out.meta["crop"], (2, 3, 4, 5))
+        self.assertFalse(workflow.has_wcs(out.header))
+        self.assertEqual(out.header["FOCALLEN"], 265)
+        self.assertTrue(workflow.has_wcs(stage.header))     # the original is untouched
+        self.assertIs(workflow.crop_stage(stage, workflow.CropBox(0, 0, 80, 64)).data, stage.data)
+        with self.assertRaises(ValueError):
+            workflow.CropBox.from_margins(80, 64, 40, 0, 30, 0)
+
+    def test_pipeline_passes_nearest_output_and_drops_later_results(self):
+        p = workflow.Pipeline()
+        a = np.zeros((3, 32, 32), np.float32)
+        p.reset(workflow.Stage(a, label="Original"))
+        self.assertIs(p.input_for("color").data, a)
+        p.set_output("crop", workflow.Stage(a + 1, label="crop"))
+        p.set_output("bge", workflow.Stage(a + 2, label="bge"))
+        p.skip("color")
+        self.assertEqual(p.state("color"), "skipped")
+        self.assertEqual(float(p.input_for("deconv").data[0, 0, 0]), 2.0)
+        p.set_output("stars", workflow.Stage(a + 3, label="stars"))
+        self.assertEqual(p.final().label, "stars")
+        dropped = p.set_output("bge", workflow.Stage(a + 4, label="bge 2"))
+        self.assertEqual(dropped, ["color", "stars"])
+        self.assertEqual(p.final().label, "bge 2")
+        self.assertEqual(p.history(), [("crop", "crop"), ("bge", "bge 2")])
+        self.assertEqual(p.clear_output("crop"), ["crop", "bge"])
+        self.assertEqual(p.final().label, "Original")
+
+    def test_stretchlab_command(self):
+        self.assertEqual(workflow.stretchlab_command("/x/run_stretchlab.sh", "/d/a b.fit", "/d/s.fit"),
+                         ["/bin/bash", "/x/run_stretchlab.sh", "/d/a b.fit", "--starless", "/d/s.fit"])
+        self.assertEqual(workflow.stretchlab_command(r"C:\S L\run_stretchlab.bat", r"C:\d\a b.fit"),
+                         'cmd.exe /s /c ""C:\\S L\\run_stretchlab.bat" "C:\\d\\a b.fit""')
+        with tempfile.TemporaryDirectory() as t:
+            script = os.path.join(t, "run_stretchlab.bat" if sys.platform == "win32" else "run_stretchlab.sh")
+            open(script, "w").close()
+            with patch.dict(os.environ, {"ASTROLAB_STRETCHLAB": t}):
+                self.assertEqual(workflow.find_stretchlab(), script)
 
 
 if __name__ == "__main__":

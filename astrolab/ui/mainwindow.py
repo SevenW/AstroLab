@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 AstroLab contributors
-"""AstroLab main window: candidate list, 2x2 comparison, metrics and trade-off plot."""
+"""AstroLab main window: the linear processing workflow as a row of steps.
+
+Every step shows its own left panel, centre view and right panel.  Background extraction (the
+candidate list, 2x2 comparison, metrics and trade-off plot) is one of the steps; the chosen
+candidate is handed to colour calibration and onwards to StretchLab.
+"""
 from __future__ import annotations
 
 import json
@@ -11,18 +16,20 @@ import uuid
 from dataclasses import replace
 
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
-                               QAbstractSpinBox, QComboBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QSlider,
-                               QSplitter, QTextEdit, QVBoxLayout, QWidget)
+                               QAbstractSpinBox, QComboBox, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
+                               QScrollArea, QSizePolicy, QSlider, QSplitter, QStackedWidget, QTextEdit, QToolBar,
+                               QToolButton, QVBoxLayout, QWidget)
 
-from .. import __version__, settings
+from .. import __version__, settings, workflow
 from .. import masks as masks_mod
 from ..adapters import graxpert, siril
 from ..adapters.graxpert import GraXpertAdapter
 from ..adapters.siril import SirilAdapter
 from ..workspace import TOOL_LABELS, default_candidates
+from . import steps, style
 from .panels import MetricsPanel, ParamDialog, TradeoffPlot
 from .session import MODE_LABELS, MODES, UiSession
 from .views import CompareGrid
@@ -71,7 +78,8 @@ class SettingsDialog(QDialog):
         form = QFormLayout(self)
         self.edits = {}
         cfg = settings.load().get("tools", {})
-        for name, label, detect in (("siril", "siril-cli", siril.locate), ("graxpert", "GraXpert", graxpert.locate)):
+        for name, label, detect in (("siril", "siril-cli", siril.locate), ("graxpert", "GraXpert", graxpert.locate),
+                                    ("stretchlab", "StretchLab launcher", workflow.find_stretchlab)):
             row = QHBoxLayout()
             e = QLineEdit(cfg.get(name) or detect() or "")
             b = QPushButton("Browse ...")
@@ -80,7 +88,10 @@ class SettingsDialog(QDialog):
             row.addWidget(b)
             form.addRow(label, row)
             self.edits[name] = e
-        note = QLabel("Environment variables ASTROLAB_SIRIL / ASTROLAB_GRAXPERT take precedence.")
+        note = QLabel("Environment variables ASTROLAB_SIRIL / ASTROLAB_GRAXPERT / ASTROLAB_STRETCHLAB take "
+                      "precedence. The StretchLab launcher is run_stretchlab.bat (Windows) or "
+                      "run_stretchlab.sh (macOS).")
+        note.setWordWrap(True)
         note.setStyleSheet("color:#999")
         form.addRow(note)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -112,14 +123,19 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError) as e:
             self._settings_error = f"Could not restore comparison settings: {e}. Default candidates are unchecked."
             self._comparison = self._default_comparison(enable_defaults=False)
-        self.setWindowTitle(f"AstroLab {__version__} - background extraction comparison")
+        self.workflow_settings = self._load_workflow_settings()
+        session.auto_crop = self.workflow_settings.get("auto_crop", True)
+        session.crop_margin = self.workflow_settings.get("crop_margin", 0)
+        self.step = "bge"
+        self.setWindowTitle(f"AstroLab {__version__} - linear workflow")
         self.resize(1700, 1000)
         self.grid = CompareGrid(session)
-        self.setCentralWidget(self.grid)
         self.coord_label = QLabel("")
         self.busy_label = QLabel("")
         self._build_docks()
+        self._build_pages()
         self._build_menus()
+        self._build_step_bar()
         self.statusBar().showMessage("Open a linear RGB image (Ctrl+O) or try the synthetic demo (Ctrl+Shift+D).")
         self.statusBar().addPermanentWidget(self.coord_label)
         self.statusBar().addPermanentWidget(self.busy_label)
@@ -131,19 +147,170 @@ class MainWindow(QMainWindow):
         session.masksChanged.connect(self._save_comparison)
         session.candidatesChanged.connect(self._refresh_list)
         session.candidateUpdated.connect(lambda _: self._show_metrics())
+        session.pipelineChanged.connect(self._on_pipeline)
         self.grid.selectionChanged.connect(lambda _: self._show_metrics())
         self.grid.assignmentChanged.connect(self._save_comparison)
         self.grid.modeChanged.connect(self._sync_mode_actions)
         self.grid.modeChanged.connect(self._save_comparison)
-        self.grid.hovered.connect(lambda x, y: self.coord_label.setText(f"x {x:.0f}  y {y:.0f}"))
+        self.grid.hovered.connect(self.show_coords)
         self.grid.regionFinished.connect(self._region_finished)
         self.setAcceptDrops(True)
         QApplication.instance().installEventFilter(self)
         self._restore_comparison()
         self._restoring = False
         self._update_experiment_controls()
+        self.goto("bge")
+        self.resizeDocks([self.left_dock, self.right_dock], [380, 460], Qt.Orientation.Horizontal)
         if self._settings_error:
             self.session.message.emit(self._settings_error)
+
+    def show_coords(self, x, y):
+        self.coord_label.setText(f"x {x:.0f}  y {y:.0f}")
+
+    # -------------------------------------------------------------- workflow
+    def _load_workflow_settings(self) -> dict:
+        try:
+            saved = settings.load(strict=True).get("workflow")
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(saved, dict) or saved.get("version") != 1:
+            return {}
+        out = {"version": 1}
+        if isinstance(saved.get("auto_crop"), bool):
+            out["auto_crop"] = saved["auto_crop"]
+        margin = saved.get("crop_margin")
+        if isinstance(margin, int) and not isinstance(margin, bool) and 0 <= margin <= 500:
+            out["crop_margin"] = margin
+        if isinstance(saved.get("spcc"), dict):
+            out["spcc"] = saved["spcc"]
+        return out
+
+    def save_workflow_settings(self, *_):
+        if self._restoring or not hasattr(self, "pages"):
+            return
+        value = {"version": 1, **self.pages["crop"].settings(), "spcc": self.pages["color"].settings()}
+        if value == self.workflow_settings:
+            return
+        self.workflow_settings = value
+        try:
+            settings.set_section("workflow", value)
+        except (OSError, TypeError, ValueError) as e:
+            self.session.message.emit(f"Could not save workflow settings: {e}")
+
+    def stretchlab_launcher(self):
+        return workflow.find_stretchlab(settings.tool_path("stretchlab"))
+
+    def _build_pages(self):
+        self.pages = {"crop": steps.CropPage(self.session, self),
+                      "color": steps.ColourPage(self.session, self, self.workflow_settings.get("spcc")),
+                      "deconv": steps.ExternalPage(self.session, self, "deconv"),
+                      "denoise": steps.ExternalPage(self.session, self, "denoise"),
+                      "stars": steps.ExternalPage(self.session, self, "stars"),
+                      "stretch": steps.StretchPage(self.session, self)}
+        self._page_index = {}
+        for key in workflow.STEP_KEYS:
+            if key == "bge":
+                left, center, right = self.bge_left, self.grid, self.bge_right
+            else:
+                page = self.pages[key]
+                left, center, right = page.left, page.center, page.right
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setFrameShape(QFrame.Shape.NoFrame)
+                scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+                scroll.setWidget(left)
+                left = scroll
+            for w in (left, right):
+                w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self._page_index[key] = self.left_stack.addWidget(left)
+            self.center_stack.addWidget(center)
+            self.right_stack.addWidget(right)
+
+    def _build_step_bar(self):
+        bar = QToolBar("Workflow", self)
+        bar.setObjectName("workflow")
+        bar.setMovable(False)
+        bar.setFloatable(False)
+        bar.toggleViewAction().setEnabled(False)
+        self.step_buttons = {}
+        for i, s in enumerate(workflow.STEPS):
+            if i:
+                arrow = QLabel("\u203a")
+                arrow.setObjectName("stepArrow")
+                bar.addWidget(arrow)
+            b = QToolButton()
+            b.setProperty("step", True)
+            b.setCheckable(True)
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            b.setToolTip(f"{s.title}: {s.subtitle} (Alt+{i + 1})\n\n{s.why}")
+            b.clicked.connect(lambda _=False, k=s.key: self.goto(k))
+            bar.addWidget(b)
+            self.step_buttons[s.key] = b
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
+        self.step_bar = bar
+        self._update_step_bar()
+
+    def _update_step_bar(self):
+        p = self.session.pipeline
+        for i, s in enumerate(workflow.STEPS):
+            b = self.step_buttons[s.key]
+            state = p.state(s.key)
+            mark = {"done": " \u2713", "skipped": " \u2013"}.get(state, "")
+            b.setText(f"{i + 1}  {s.title}{mark}")
+            b.setChecked(s.key == self.step)
+            if b.property("state") != state:
+                b.setProperty("state", state)
+                b.style().unpolish(b)
+                b.style().polish(b)
+
+    def goto(self, key: str):
+        if key not in workflow.STEP_KEYS:
+            return
+        if key != "bge":
+            self.grid.set_show_original(False)
+            self.grid.cancel_drawing()
+        self.step = key
+        idx = self._page_index[key]
+        self.left_stack.setCurrentIndex(idx)
+        self.center_stack.setCurrentIndex(idx)
+        self.right_stack.setCurrentIndex(idx)
+        if key == "bge":
+            self.left_dock.setWindowTitle("Candidates")
+            self.right_dock.setWindowTitle("Metrics")
+        else:
+            page = self.pages[key]
+            self.left_dock.setWindowTitle(page.left_title)
+            self.right_dock.setWindowTitle(page.right_title)
+            page.refresh()
+        for a in self.bge_actions:
+            a.setEnabled(key == "bge")
+        self.send_action.setEnabled(key == "bge" and self.siril is not None)
+        self.step_actions[key].setChecked(True)
+        self._update_step_bar()
+
+    def goto_offset(self, delta: int):
+        i = workflow.STEP_KEYS.index(self.step) + delta
+        if 0 <= i < len(workflow.STEP_KEYS):
+            self.goto(workflow.STEP_KEYS[i])
+
+    def _on_pipeline(self, reason: str):
+        p = self.session.pipeline
+        if reason == "opened":
+            self.goto("bge" if p.output("crop") is not None else "crop")
+        elif reason == "crop":
+            self.goto("bge")
+        elif reason == "bge" and p.output("bge") is not None and self.step == "bge":
+            self.goto("color")
+        else:
+            self.goto(self.step)
+        self._refresh_list()
+
+    def accept_selected(self):
+        c = self._selected()
+        if c is None or not c.ok:
+            self.session.message.emit("Select a finished candidate to use for the next step.")
+            return
+        self.session.accept_candidate(c)
 
     def eventFilter(self, obj, event):
         if obj is self and event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
@@ -158,7 +325,8 @@ class MainWindow(QMainWindow):
             if (isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox))
                     or (isinstance(focus, QComboBox) and focus.isEditable())):
                 return False
-            if event.modifiers() != Qt.KeyboardModifier.NoModifier or self.grid.mode != "corrected":
+            if (event.modifiers() != Qt.KeyboardModifier.NoModifier or self.grid.mode != "corrected"
+                    or self.step != "bge"):
                 return False
             if not event.isAutoRepeat():
                 self.grid.set_show_original(event.type() == QEvent.Type.KeyPress)
@@ -190,8 +358,13 @@ class MainWindow(QMainWindow):
             lay.addLayout(row)
         hint = QLabel("Check candidates to run; double-click to show in the selected tile. Hold B for original.")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color:#888")
+        hint.setObjectName("hint")
         lay.addWidget(hint)
+        self.accept_button = QPushButton("Use selected result \u2192 Colour")
+        self.accept_button.setObjectName("primary")
+        self.accept_button.setToolTip("Hand the selected candidate to colour calibration (Ctrl+Return).")
+        self.accept_button.clicked.connect(self.accept_selected)
+        lay.addWidget(self.accept_button)
 
         experiments = QGroupBox("Experiment")
         controls = QVBoxLayout(experiments)
@@ -230,11 +403,14 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.strength_button)
         self._strength_changed(self.strength_slider.value())
         lay.addWidget(experiments)
+        self.bge_left = left
 
-        dock = QDockWidget("Candidates", self)
-        dock.setWidget(left)
-        dock.setMinimumWidth(330)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        self.left_stack = QStackedWidget()
+        self.left_dock = QDockWidget("Candidates", self)
+        self.left_dock.setObjectName("leftDock")
+        self.left_dock.setWidget(self.left_stack)
+        self.left_dock.setMinimumWidth(330)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.left_dock)
 
         right = QSplitter(Qt.Orientation.Vertical)
         self.plot = TradeoffPlot(self.session)
@@ -243,10 +419,15 @@ class MainWindow(QMainWindow):
         right.addWidget(self.plot)
         right.addWidget(self.metrics)
         right.setSizes([230, 700])
-        dock2 = QDockWidget("Metrics", self)
-        dock2.setWidget(right)
-        dock2.setMinimumWidth(430)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock2)
+        self.bge_right = right
+        self.right_stack = QStackedWidget()
+        self.right_dock = QDockWidget("Metrics", self)
+        self.right_dock.setObjectName("rightDock")
+        self.right_dock.setWidget(self.right_stack)
+        self.right_dock.setMinimumWidth(430)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.right_dock)
+        self.center_stack = QStackedWidget()
+        self.setCentralWidget(self.center_stack)
         self.session.candidatesChanged.connect(self.plot.update)
 
     def _act(self, menu, text, fn, shortcut=None, checkable=False, checked=False):
@@ -268,15 +449,36 @@ class MainWindow(QMainWindow):
         self._act(m, "Open image ...", self.open_image, "Ctrl+O")
         self._act(m, "Open synthetic demo", self.session.open_demo, "Ctrl+Shift+D")
         m.addSeparator()
-        self._act(m, "Import processed result ...", self.import_result, "Ctrl+I")
-        self._act(m, "Export selected result ...", self.export_selected, "Ctrl+E")
+        imp = self._act(m, "Import processed background result ...", self.import_result, "Ctrl+I")
+        exp = self._act(m, "Export selected background result ...", self.export_selected, "Ctrl+E")
         self.send_action = self._act(m, "Send selected result to Siril", self.send_to_siril, "Ctrl+Shift+S")
         self.send_action.setEnabled(False)
         m.addSeparator()
         self._act(m, "Tool locations ...", self.edit_settings)
         self._act(m, "Quit", self.close, "Ctrl+Q")
 
+        m = mb.addMenu("&Workflow")
+        group = QActionGroup(self)
+        self.step_actions = {}
+        for i, s in enumerate(workflow.STEPS):
+            a = QAction(f"{i + 1}. {s.title} \u2014 {s.subtitle}", self)
+            a.setCheckable(True)
+            a.setShortcut(QKeySequence(f"Alt+{i + 1}"))
+            a.triggered.connect(lambda _=False, k=s.key: self.goto(k))
+            group.addAction(a)
+            m.addAction(a)
+            self.step_actions[s.key] = a
+        m.addSeparator()
+        self._act(m, "Previous step", lambda: self.goto_offset(-1), "Ctrl+PgUp")
+        self._act(m, "Next step", lambda: self.goto_offset(1), "Ctrl+PgDown")
+        m.addSeparator()
+        accept = self._act(m, "Use selected background result for colour calibration", self.accept_selected,
+                           "Ctrl+Return")
+        self.bge_actions = [accept, imp, exp]
+
         m = mb.addMenu("&Candidates")
+        self.bge_menus = [m]
+        self.bge_actions.append(m.menuAction())
         add = m.addMenu("Add")
         for text, tool, params, label in self._add_choices():
             self._act(add, text, lambda t=tool, p=params, l=label: self.add_candidate(t, p, l))
@@ -287,6 +489,8 @@ class MainWindow(QMainWindow):
         self._act(m, "Gradient test on selected (known skyglow)", self.gradient_selected, "Ctrl+G")
 
         m = mb.addMenu("&Regions")
+        self.bge_menus.append(m)
+        self.bge_actions.append(m.menuAction())
         self._act(m, "Draw protect region (nebulosity) ...", lambda: self.start_region("protect"), "P")
         self._act(m, "Draw include region (clean sky only) ...", lambda: self.start_region("include"))
         self._act(m, "Draw exclude region ...", lambda: self.start_region("exclude"))
@@ -307,11 +511,31 @@ class MainWindow(QMainWindow):
             group.addAction(a)
             m.addAction(a)
             self.mode_actions[mode] = a
+        self.bge_actions += [*self.mode_actions.values(), self.mask_action]
         m.addSeparator()
-        self._act(m, "Fit", lambda: self.grid.zoom_to(None), "Ctrl+0")
-        self._act(m, "100 %", lambda: self.grid.zoom_to(1.0), "Ctrl+1")
-        self._act(m, "Synchronized zoom", self.grid.set_sync, "L", checkable=True, checked=True)
-        self._act(m, "Focus selected tile", self.grid.set_focus, "F", checkable=True)
+        self._act(m, "Fit", self.zoom_fit, "Ctrl+0")
+        self._act(m, "100 %", lambda: self.zoom_to(1.0), "Ctrl+1")
+        sync = self._act(m, "Synchronized zoom", self.grid.set_sync, "L", checkable=True, checked=True)
+        focus = self._act(m, "Focus selected tile", self.grid.set_focus, "F", checkable=True)
+        self.bge_actions += [sync, focus]
+        m.addSeparator()
+        m.addAction(self.left_dock.toggleViewAction())
+        m.addAction(self.right_dock.toggleViewAction())
+        for menu in self.bge_menus:
+            for a in menu.actions():
+                if a.menu() is not None:
+                    self.bge_actions += a.menu().actions()
+                elif not a.isSeparator():
+                    self.bge_actions.append(a)
+
+    def zoom_fit(self):
+        self.zoom_to(None)
+
+    def zoom_to(self, scale):
+        if self.step == "bge":
+            self.grid.zoom_to(scale)
+        else:
+            self.pages[self.step].viewer.zoom_to(scale)
 
     def _sync_mode_actions(self):
         self.mode_actions[self.grid.mode].setChecked(True)
@@ -437,6 +661,10 @@ class MainWindow(QMainWindow):
         ws = self.session.ws
         self._tool_status = ws.tool_status()
         self._restore_comparison()
+        if ws.input is None:
+            self.setWindowTitle(f"AstroLab {__version__} - {self.session.pipeline.original.name}"
+                                if self.session.pipeline.original is not None else f"AstroLab {__version__}")
+            return
         selected = sum(c.enabled for c in ws.candidates)
         missing = [TOOL_LABELS[t] for t in ("siril", "graxpert") if not self._tool_status[t][0]]
         extra = f"  Not available: {', '.join(missing)} (install tools/models; see File > Tool locations)." if missing else ""
@@ -447,10 +675,19 @@ class MainWindow(QMainWindow):
 
     def _refresh_list(self):
         keep = self._selected_uid()
+        bge = self.session.pipeline.output("bge")
+        used = bge.meta.get("uid") if bge is not None and not bge.skipped else None
         self.list.blockSignals(True)
         self.list.clear()
         for c in self.session.ws.candidates:
-            it = QListWidgetItem(f"{c.label}  -  {c.status}" + (f"  ({c.runtime_s:.0f} s)" if c.ok else ""))
+            text = f"{c.label}  -  {c.status}" + (f"  ({c.runtime_s:.0f} s)" if c.ok else "")
+            if c.uid == used:
+                text += "  \u2192 used for colour"
+            it = QListWidgetItem(text)
+            if c.uid == used:
+                font = QFont(it.font())
+                font.setBold(True)
+                it.setFont(font)
             it.setData(Qt.ItemDataRole.UserRole, c.uid)
             if c.tool != "import":
                 it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -632,6 +869,8 @@ class MainWindow(QMainWindow):
             ws.graxpert = GraXpertAdapter(d.edits["graxpert"].text() or None)
             self._tool_status = ws.tool_status()
             self._refresh_list()
+            self.pages["color"]._lists_loaded = False
+            self.goto(self.step)
             self.session.message.emit("Tool locations saved.")
 
     def _region_finished(self, kind, pts):
@@ -668,7 +907,7 @@ class MainWindow(QMainWindow):
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     app = QApplication.instance() or QApplication(["astrolab"])
-    app.setStyle("Fusion")
+    style.apply_theme(app)
     session = UiSession()
     win = MainWindow(session)
     win.show()

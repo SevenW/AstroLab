@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 AstroLab contributors
+import json
 import os
 import tempfile
 import threading
@@ -15,7 +16,7 @@ from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
 
-from astrolab import display, settings, synth  # noqa: E402
+from astrolab import display, fileio, settings, synth  # noqa: E402
 from astrolab.adapters.base import ToolError  # noqa: E402
 from astrolab.ui.mainwindow import MainWindow  # noqa: E402
 from astrolab.ui.session import MODES, UiSession  # noqa: E402
@@ -411,6 +412,103 @@ class UiSmoke(unittest.TestCase):
         self.assertIn("Signal loss", w.metrics.toPlainText())
         w.close()
         s.pool.shutdown(wait=True)
+
+
+class WorkflowUi(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(["test"])
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        for p in (patch.object(settings, "path", return_value=os.path.join(tmp.name, "settings.json")),
+                  patch("astrolab.adapters.siril.SirilAdapter.available", return_value=(False, "disabled")),
+                  patch("astrolab.adapters.graxpert.GraXpertAdapter.available", return_value=(False, "disabled"))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.img = synth.make_field((160, 220), stars=10).image
+        self.img[:, :7, :] = 0                       # stacking borders
+        self.img[:, :, -5:] = 0
+
+    def test_steps_from_auto_crop_to_export(self):
+        from astrolab.adapters.base import RunResult
+        from astrolab.adapters.siril import SpccSpec
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        s.open_array(self.img, "m45.fit")
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0
+                             and any(c.ok for c in s.ws.candidates)))
+        self.assertEqual(w.step, "bge")
+        self.assertEqual(s.ws.input.shape, (3, 153, 215))
+        c = next(c for c in s.ws.candidates if c.ok)
+        w._pick_candidate(c.uid)
+        w.accept_selected()
+        self.assertEqual(w.step, "color")
+        self.assertIs(s.pipeline.output("bge").data, c.output)
+        item = next(w.list.item(i) for i in range(w.list.count())
+                    if w.list.item(i).data(Qt.ItemDataRole.UserRole) == c.uid)
+        self.assertIn("used for colour", item.text())
+
+        log = "log: White balance factors:\nlog: K0: 0.9\nlog: K1: 1.0\nlog: K2: 1.1"
+        res = RunResult(output=c.output * 1.5, log=log, script="spcc")
+        with patch.object(s.ws.siril, "run_spcc", return_value=res) as run:
+            self.assertTrue(s.run_spcc(SpccSpec()))
+            self.assertTrue(pump(self.app, lambda: s.pipeline.output("color") is not None))
+        self.assertIs(run.call_args.args[0], c.output)
+        self.assertEqual(s.pipeline.output("color").meta["spcc"]["white_balance"], [0.9, 1.0, 1.1])
+        self.assertIn("0.900", w.pages["color"].summary.toPlainText())
+        for key in ("deconv", "denoise", "stars"):
+            s.skip_step(key)
+        self.assertIs(s.pipeline.final().data, res.output)
+        w.goto("stretch")
+        self.assertEqual(w.pages["stretch"].history.count(), 6)
+
+        files = []
+        s.export_final(os.path.join(self.tmp, "out"), on_done=files.append)
+        self.assertTrue(pump(self.app, lambda: files and s._jobs == 0))
+        with open(files[0]["manifest"], encoding="utf-8") as fh:
+            record = json.load(fh)
+        self.assertEqual([st["step"] for st in record["steps"]], ["crop", "bge", "color", "deconv", "denoise", "stars"])
+        self.assertEqual(record["spcc"]["white_balance"], [0.9, 1.0, 1.1])
+        out = fileio.load(files[0]["image"])
+        np.testing.assert_allclose(out.data, res.output, rtol=1e-6)
+
+        w.goto("bge")
+        s.accept_candidate(c)                    # a new background result invalidates the later steps
+        self.assertEqual([s.pipeline.state(k) for k in ("color", "deconv", "stars")], ["todo"] * 3)
+        w.close()
+        s.pool.shutdown(wait=True)
+
+    def test_manual_crop_step_and_persisted_options(self):
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        crop = w.pages["crop"]
+        crop.auto_check.setChecked(False)
+        self.assertFalse(settings.load()["workflow"]["auto_crop"])
+        s.open_array(self.img)
+        self.assertTrue(pump(self.app, lambda: s.pipeline.original is not None and s._jobs == 0
+                             and crop._detected is not None))
+        self.assertEqual(w.step, "crop")
+        self.assertIsNone(s.ws.input)
+        crop.use_detected()
+        self.assertEqual(crop.size_label.text(), "215 x 153 px")
+        crop.apply()
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+        self.assertEqual(w.step, "bge")
+        self.assertEqual(s.ws.input.shape, (3, 153, 215))
+        w.close()
+        s.pool.shutdown(wait=True)
+
+        s2 = UiSession()
+        w2 = MainWindow(s2)
+        self.assertFalse(s2.auto_crop)
+        self.assertFalse(w2.pages["crop"].auto_check.isChecked())
+        w2.close()
+        s2.pool.shutdown(wait=True)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 # AstroLab
 
-Compare astrophotography processing tools side by side, with measurable criteria. Start point: a linear, already-composed RGB image (mono also loads). Each processing step compares tools on the **same immutable input** in a synchronized 2x2 view.
+Compare astrophotography processing tools side by side, with measurable criteria, and carry the chosen result through the linear processing workflow. Start point: a linear, already-composed RGB image (mono also loads). Each processing step works on the **same immutable input** for every tool it compares.
 
-**Milestone 1: background extraction (BGE).** SPCC, sharpening and denoising come later.
+**Workflow:** 1 Crop → 2 Background (side-by-side BGE comparison) → 3 Colour (plate solve + SPCC in Siril) → 4 Deconvolution → 5 Noise → 6 Stars → 7 Stretch (hand-off to StretchLab). See [docs/workflow.md](docs/workflow.md).
 
 Adapted from [StretchLab](https://github.com/SevenW/StretchLab) (synchronized tiles, pyramid rendering, latest-wins workers, transparent metrics). GPL-3.0-or-later, see [THIRD_PARTY.md](THIRD_PARTY.md).
 
@@ -32,6 +32,27 @@ Both launchers install dependencies on first run and when `requirements.txt` cha
 
 Python 3.10+. Tests: `python -m pytest tests` (set `QT_QPA_PLATFORM=offscreen`).
 Local images in `testimages/` and generated results in `runs/` are not included in the repository.
+
+## Workflow
+
+The step bar at the top of the window (`Alt+1` … `Alt+7`, `Ctrl+PgUp` / `Ctrl+PgDown`) switches
+between the steps; each step has its own left (controls) and right (information) panel. A step
+uses the output of the nearest earlier step that has one, so steps can be skipped, and replacing a
+step's result resets every later result.
+
+1. **Crop**: stacking borders are detected and cropped automatically on open (option on the
+   Crop page). Turn this off to set the margins yourself and press **Apply crop**.
+2. **Background**: the comparison described below. Select the best candidate and press
+   **Use selected result → Colour** (`Ctrl+Return`).
+3. **Colour**: Siril (1.4+) plate-solves the image when it has no solution and runs SPCC with the
+   chosen sensor, filters, white reference and catalogue; the white-balance and background
+   factors and the Siril log are shown, with the input and result side by side.
+4. **Deconvolution**, 5. **Noise**, 6. **Stars**: export the input, process it in another program
+   (BlurXTerminator, NoiseXTerminator, StarXTerminator, ...), and import the result; or skip.
+   The Stars step imports a starless layer.
+7. **Stretch**: export the linear result (plus starless layer and a JSON record of the steps)
+   and open it in [StretchLab](https://github.com/SevenW/StretchLab). The launcher is found next
+   to the AstroLab folder, in File > Tool locations, or with `ASTROLAB_STRETCHLAB`.
 
 ## Tools compared
 
@@ -156,10 +177,11 @@ astrolab/
   masks.py         valid / stars / sky / nebula masks, regions
   metrics/bge.py   BGE metrics
   inject.py        injection and gradient tests
-  adapters/        siril, graxpert, reference, shared process runner
-  workspace.py     headless core (candidates, scoring, export + manifest)
+  adapters/        siril (BGE, plate solve + SPCC), graxpert, reference, shared process runner
+  workspace.py     headless BGE core (candidates, scoring, export + manifest)
+  workflow.py      workflow steps, pipeline of step outputs, crop detection, StretchLab launch
   display.py       shared stretch, pedestal matching, 8-bit pyramids
-  ui/              PySide6 app
+  ui/              PySide6 app (mainwindow: step shell; steps: per-step panels; stageview: before/after)
   cli.py           headless `bge` command
 ```
 
@@ -168,4 +190,5 @@ astrolab/
 * The auto nebula mask is a proxy; the signal-loss estimate is only as good as the nebula region. Draw protect regions on the real nebulosity.
 * Divide-mode (multiplicative) corrections are scored on input minus output; interpret with care.
 * Not yet verified live: real Siril (output offset/clipping of `subsky`, availability of `-auto`), GraXpert splines/Kriging and other classical settings, the Siril bridge.
-* Later milestones: RGB SPCC, sharpening (Siril RL, optional RC-Astro BXT), denoising.
+* Later milestones: tool comparison for sharpening (Siril RL, optional RC-Astro BXT) and denoising; these steps currently import results from other programs.
+* The Colour step was tested headless with Siril 1.4.6 on macOS; the StretchLab hand-off is untested on macOS.
