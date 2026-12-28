@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import replace
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDockWidget, QFileDialog, QFormLayout,
-                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
-                               QMessageBox, QPushButton, QSplitter, QVBoxLayout, QWidget)
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+                               QMessageBox, QPushButton, QSlider, QSplitter, QVBoxLayout, QWidget)
 
 from .. import __version__, settings
 from .. import masks as masks_mod
@@ -62,6 +63,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.session = session
         self.siril = None
+        self._busy = False
+        self._strength_uid = None
+        self._strength_applied = None
         self.setWindowTitle(f"AstroLab {__version__} - background extraction comparison")
         self.resize(1700, 1000)
         self.grid = CompareGrid(session)
@@ -75,13 +79,16 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.busy_label)
         session.message.connect(self.statusBar().showMessage)
         session.busy.connect(lambda b: self.busy_label.setText("working ..." if b else ""))
+        session.busy.connect(self._experiment_busy)
         session.imageChanged.connect(self._on_image)
+        session.masksChanged.connect(self._update_mask_summary)
         session.candidatesChanged.connect(self._refresh_list)
         session.candidateUpdated.connect(lambda _: self._show_metrics())
         self.grid.selectionChanged.connect(lambda _: self._show_metrics())
         self.grid.hovered.connect(lambda x, y: self.coord_label.setText(f"x {x:.0f}  y {y:.0f}"))
         self.grid.regionFinished.connect(self._region_finished)
         self.setAcceptDrops(True)
+        self._update_experiment_controls()
 
     # --------------------------------------------------------------- layout
     def _build_docks(self):
@@ -101,8 +108,48 @@ class MainWindow(QMainWindow):
                 row.addWidget(b)
             lay.addLayout(row)
         hint = QLabel("Double-click: show in the selected tile")
+        hint.setWordWrap(True)
         hint.setStyleSheet("color:#888")
         lay.addWidget(hint)
+
+        experiments = QGroupBox("Experiment")
+        controls = QVBoxLayout(experiments)
+        self.sensitivity_label = QLabel()
+        self.mask_summary = QLabel("Sky and nebula: no image loaded")
+        self.sensitivity_label.setWordWrap(True)
+        self.mask_summary.setWordWrap(True)
+        self.sensitivity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.sensitivity_slider.setRange(5, 40)
+        self.sensitivity_slider.setInvertedAppearance(True)
+        self.sensitivity_slider.setInvertedControls(True)
+        self.sensitivity_slider.setValue(20)
+        self.sensitivity_slider.setToolTip(
+            "Move right to detect fainter potential nebulosity. Changes affect scoring and mask-dependent fits.")
+        self.sensitivity_slider.valueChanged.connect(self._sensitivity_changed)
+        self.mask_button = QPushButton("Apply mask")
+        self.mask_button.clicked.connect(self.apply_sensitivity)
+        controls.addWidget(self.sensitivity_label)
+        controls.addWidget(self.sensitivity_slider)
+        controls.addWidget(self.mask_summary)
+        controls.addWidget(self.mask_button)
+        self._sensitivity_changed(self.sensitivity_slider.value())
+
+        self.strength_label = QLabel()
+        self.strength_label.setWordWrap(True)
+        self.strength_slider = QSlider(Qt.Orientation.Horizontal)
+        self.strength_slider.setRange(0, 100)
+        self.strength_slider.setValue(100)
+        self.strength_slider.setToolTip(
+            "Blend the selected tool's result with the input: 0% is input; 100% is the tool output.")
+        self.strength_slider.valueChanged.connect(self._strength_changed)
+        self.strength_button = QPushButton("Apply strength and rerun")
+        self.strength_button.clicked.connect(self.apply_strength)
+        controls.addWidget(self.strength_label)
+        controls.addWidget(self.strength_slider)
+        controls.addWidget(self.strength_button)
+        self._strength_changed(self.strength_slider.value())
+        lay.addWidget(experiments)
+
         dock = QDockWidget("Candidates", self)
         dock.setWidget(left)
         dock.setMinimumWidth(330)
@@ -159,13 +206,13 @@ class MainWindow(QMainWindow):
         self._act(m, "Gradient test on selected (known skyglow)", self.gradient_selected, "Ctrl+G")
 
         m = mb.addMenu("&Regions")
-        self._act(m, "Draw protect region (nebulosity) ...", lambda: self.grid.start_drawing("protect"), "P")
-        self._act(m, "Draw include region (clean sky only) ...", lambda: self.grid.start_drawing("include"))
-        self._act(m, "Draw exclude region ...", lambda: self.grid.start_drawing("exclude"))
+        self._act(m, "Draw protect region (nebulosity) ...", lambda: self.start_region("protect"), "P")
+        self._act(m, "Draw include region (clean sky only) ...", lambda: self.start_region("include"))
+        self._act(m, "Draw exclude region ...", lambda: self.start_region("exclude"))
         self._act(m, "Clear all regions", self.clear_regions)
         m.addSeparator()
-        self._act(m, "Show masks (sky green, nebula magenta, stars yellow)", self.grid.set_show_masks, "K",
-                  checkable=True)
+        self.mask_action = self._act(m, "Show masks (sky green, nebula magenta, stars yellow)",
+                                     self.grid.set_show_masks, "K", checkable=True)
 
         m = mb.addMenu("&View")
         group = QActionGroup(self)
@@ -219,6 +266,7 @@ class MainWindow(QMainWindow):
 
     def _on_image(self):
         ws = self.session.ws
+        self.sensitivity_slider.setValue(round(ws.mask_params.signal_sigma * 10))
         status = ws.tool_status()
         added = 0
         for tool, params, label in default_candidates(status["siril"][0], status["siril"][2]):
@@ -263,6 +311,51 @@ class MainWindow(QMainWindow):
         self.metrics.show_candidate(c)
         self.plot.selected = c.uid if c else -1
         self.plot.update()
+        self._update_experiment_controls(c)
+
+    def _sensitivity_changed(self, value):
+        self.sensitivity_label.setText(f"Nebula threshold: {value / 10:.1f} sigma (right = more nebula)")
+
+    def _update_mask_summary(self):
+        masks = self.session.ws.masks
+        if masks is not None:
+            summary = masks.summary()
+            self.mask_summary.setText(f"Sky {summary['sky'] * 100:.1f}% | "
+                                      f"nebula {summary['signal'] * 100:.1f}% of valid pixels")
+
+    def _strength_changed(self, value):
+        self.strength_label.setText(f"Correction strength: {value}% (selected candidate)")
+
+    def _experiment_busy(self, busy):
+        self._busy = busy
+        self._update_experiment_controls()
+
+    def _update_experiment_controls(self, candidate=None):
+        c = candidate if candidate is not None else self._selected()
+        uid = c.uid if c else None
+        strength = c.strength if c else None
+        if uid != self._strength_uid or strength != self._strength_applied:
+            self._strength_uid, self._strength_applied = uid, strength
+            self.strength_slider.setValue(round(100 * strength) if strength is not None else 100)
+        image_ready = self.session.ws.input is not None and not self._busy
+        self.sensitivity_slider.setEnabled(image_ready)
+        self.mask_button.setEnabled(image_ready)
+        can_run = image_ready and c is not None and c.tool != "import" and c.status != "running"
+        self.strength_slider.setEnabled(can_run)
+        self.strength_button.setEnabled(can_run)
+
+    def apply_sensitivity(self):
+        ws = self.session.ws
+        if ws.input is None:
+            return
+        self.mask_action.setChecked(True)
+        params = replace(ws.mask_params, signal_sigma=self.sensitivity_slider.value() / 10)
+        self.session.set_regions(list(ws.regions), params)
+
+    def apply_strength(self):
+        c = self._selected()
+        if c is not None and c.tool != "import" and c.status != "running":
+            self.session.run_with_strength(c, self.strength_slider.value() / 100)
 
     def _pick_candidate(self, uid):
         for i in range(self.list.count()):
@@ -280,7 +373,10 @@ class MainWindow(QMainWindow):
     def run_selected(self):
         c = self._selected()
         if c:
-            self.session.run(c)
+            if c.status == "running":
+                self.session.message.emit(f"{c.label} is already running.")
+            else:
+                self.session.run(c)
 
     def cancel_selected(self):
         c = self._selected()
@@ -305,6 +401,9 @@ class MainWindow(QMainWindow):
             self.session.ws.emit("candidates", None)
 
     def inject_selected(self):
+        if self._busy:
+            self.session.message.emit("Wait for current jobs to finish before running the injection test.")
+            return
         c = self._selected()
         if c is None or not c.ok:
             QMessageBox.information(self, "Injection test", "Run the candidate first.")
@@ -312,6 +411,9 @@ class MainWindow(QMainWindow):
         self.session.run_injection(c)
 
     def gradient_selected(self):
+        if self._busy:
+            self.session.message.emit("Wait for current jobs to finish before running the gradient test.")
+            return
         c = self._selected()
         if c is None or not c.ok:
             QMessageBox.information(self, "Gradient test", "Run the candidate first.")
@@ -351,6 +453,12 @@ class MainWindow(QMainWindow):
         ws = self.session.ws
         self.session.set_regions(list(ws.regions) + [masks_mod.Region(kind, pts)])
 
+    def start_region(self, kind):
+        if self._busy:
+            self.session.message.emit("Wait for current jobs to finish before drawing a region.")
+        else:
+            self.grid.start_drawing(kind)
+
     def send_to_siril(self):
         c = self._selected()
         if self.siril is None or c is None or not c.ok:
@@ -366,7 +474,10 @@ class MainWindow(QMainWindow):
         self.session.open_array(self.siril.get_image(), "Siril image")
 
     def clear_regions(self):
-        self.session.set_regions([])
+        if self._busy:
+            self.session.message.emit("Wait for current jobs to finish before clearing regions.")
+        else:
+            self.session.set_regions([])
 
 
 def main(argv=None) -> int:

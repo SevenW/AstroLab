@@ -32,6 +32,7 @@ class Candidate:
     log: str = ""
     warnings: list[str] = field(default_factory=list)
     report: object | None = None              # metrics.bge.BgeReport
+    strength: float = 1.0                     # blend between input and tool output, 0-1
 
     @property
     def ok(self) -> bool:

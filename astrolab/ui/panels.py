@@ -83,7 +83,7 @@ def metrics_html(c) -> str:
         return "<i>No candidate selected.</i>"
     out = [f"<h3>{html.escape(c.label)}</h3>"]
     out.append(f"<p>{html.escape(c.tool_version or c.tool)} &middot; {c.runtime_s:.1f} s &middot; "
-               f"model: {c.model_source}"
+               f"strength: {c.strength * 100:g}% &middot; model: {c.model_source}"
                + (" (output minus input)" if c.model_source == "derived" else " (written by the tool)") + "</p>")
     if c.status == "failed":
         return "".join(out) + f"<p style='color:#e66'>Failed:<br><pre>{html.escape(c.error)}</pre></p>"

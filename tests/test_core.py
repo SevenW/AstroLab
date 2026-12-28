@@ -6,13 +6,14 @@ import sys
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from unittest.mock import patch
 
 import numpy as np
 
 from astrolab import fileio, inject, masks as M, surface, synth
 from astrolab.adapters import graxpert, reference, siril
-from astrolab.adapters.base import Cancelled, RunContext, ToolError, match_orientation
+from astrolab.adapters.base import Cancelled, RunContext, RunResult, ToolError, match_orientation
 from astrolab.metrics import bge
 from astrolab.model import DIVIDE, derive_model
 from astrolab.workspace import Workspace, default_candidates
@@ -502,6 +503,123 @@ class SirilBridgeTest(unittest.TestCase):
 
 
 class WorkspaceFlow(unittest.TestCase):
+    def test_regions_are_published_after_the_mask_rebuild(self):
+        ws = Workspace()
+        ws.set_image(synth.make_field((120, 160), stars=10).image)
+        region = rect(80, 60, 10, 10)
+        started, finish = threading.Event(), threading.Event()
+        build_masks = M.build_masks
+
+        def delayed_build(*args, **kwargs):
+            started.set()
+            if not finish.wait(30):
+                raise RuntimeError("test timed out waiting to rebuild masks")
+            return build_masks(*args, **kwargs)
+
+        with patch.object(M, "build_masks", side_effect=delayed_build):
+            worker = threading.Thread(target=ws.set_regions, args=([region],))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(30))
+                self.assertEqual(ws.regions, [])
+            finally:
+                finish.set()
+                worker.join(timeout=30)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(ws.regions, [region])
+
+    def test_sensitivity_rebuilds_masks_and_marks_masked_fit_for_rerun(self):
+        ws = Workspace()
+        ws.set_image(synth.make_field((180, 240), stars=20).image)
+        region = rect(120, 90, 12, 12)
+        ws.set_regions([region], replace(ws.mask_params, signal_sigma=3.0))
+        c = ws.add_candidate("reference", dict(method="poly", degree=2, use_mask=True), "poly")
+        ws.run(c)
+        self.assertTrue(c.ok, c.error)
+        old_signal, old_sky = ws.masks.signal.sum(), ws.masks.sky.sum()
+        ws.set_regions(ws.regions, replace(ws.mask_params, signal_sigma=0.8))
+        self.assertGreater(ws.masks.signal.sum(), old_signal)
+        self.assertLess(ws.masks.sky.sum(), old_sky)
+        self.assertTrue(ws.masks.signal[90, 120])
+        self.assertTrue(any("rerun" in warning for warning in c.warnings))
+        ws.run(c)
+        self.assertTrue(c.ok, c.error)
+        self.assertFalse(any("sky mask changed" in warning for warning in c.warnings))
+
+    def test_mask_change_during_fit_marks_result_for_rerun(self):
+        ws = Workspace()
+        ws.set_image(synth.make_field((120, 160), stars=10).image)
+        c = ws.add_candidate("reference", dict(use_mask=True), "masked")
+        started, finish = threading.Event(), threading.Event()
+
+        def delayed_run(inp, spec, ctx):
+            started.set()
+            if not finish.wait(30):
+                raise RuntimeError("test timed out waiting for mask update")
+            return RunResult(inp.copy(), np.zeros_like(inp))
+
+        with patch.object(reference, "run", side_effect=delayed_run):
+            worker = threading.Thread(target=ws.run, args=(c,))
+            worker.start()
+            try:
+                self.assertTrue(started.wait(30))
+                ws.set_regions([], replace(ws.mask_params, signal_sigma=1.5))
+            finally:
+                finish.set()
+                worker.join(timeout=30)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(c.ok, c.error)
+        self.assertTrue(any("sky mask changed" in warning for warning in c.warnings))
+
+    def test_correction_strength_and_injection_use_the_same_blend(self):
+        img = synth.make_field((180, 240), stars=20).image
+        ws = Workspace()
+        ws.set_image(img)
+        c = ws.add_candidate("reference", dict(method="poly"), "blend")
+
+        def fake_run(inp, spec, ctx):
+            return RunResult(inp * np.float32(0.8), np.full_like(inp, 0.01))
+
+        with patch.object(reference, "run", side_effect=fake_run):
+            for strength, factor in ((0.0, 1.0), (0.5, 0.9), (1.0, 0.8)):
+                c.strength = strength
+                ws.run(c)
+                self.assertTrue(c.ok, c.error)
+                np.testing.assert_allclose(c.output, img * np.float32(factor), atol=1e-7)
+                self.assertEqual(c.model_source, "native" if strength == 1.0 else "derived")
+            c.strength = 0.5
+            ws.run(c)
+            result = ws.run_injection(c)
+            self.assertAlmostEqual(result["mean_lost_pct"], 10.0, delta=0.1)
+            with patch.object(inject, "gradient_test", wraps=inject.gradient_test) as gradient_test:
+                ws.run_gradient_test(c)
+                with_gradient, without_gradient, gradient = gradient_test.call_args.args[:3]
+                np.testing.assert_allclose(with_gradient, (img + gradient) * np.float32(0.9), atol=1e-7)
+                np.testing.assert_array_equal(without_gradient, c.output)
+            with tempfile.TemporaryDirectory() as t:
+                paths = ws.export(c, t)
+                np.testing.assert_array_equal(fileio.load(paths["image"]).data, c.output)
+                with open(os.path.splitext(paths["image"])[0] + ".json", encoding="utf-8") as fh:
+                    self.assertEqual(json.load(fh)["candidate"]["correction_strength"], 0.5)
+        c.strength = 1.1
+        ws.run(c)
+        self.assertEqual(c.status, "failed")
+        self.assertIn("correction strength", c.error)
+
+    def test_partial_divide_result_uses_an_effective_derived_model(self):
+        img = synth.make_field((120, 160), stars=10).image
+        ws = Workspace()
+        ws.set_image(img)
+        c = ws.add_candidate("reference", {}, "divide")
+        c.strength = 0.5
+        with patch.object(reference, "run",
+                          side_effect=lambda inp, spec, ctx: RunResult(
+                              inp * np.float32(0.8), np.full_like(inp, 1.25), correction=DIVIDE)):
+            ws.run(c)
+        self.assertTrue(c.ok, c.error)
+        self.assertEqual(c.model_source, "derived")
+        np.testing.assert_allclose(c.model, derive_model(img, c.output, DIVIDE), atol=1e-6)
+
     def test_default_auto_candidate_depends_on_siril_version(self):
         for available, version in ((False, None), (True, (1, 4, 6))):
             candidates = default_candidates(available, version)

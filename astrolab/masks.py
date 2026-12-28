@@ -208,7 +208,7 @@ def build_masks(I: np.ndarray, regions=(), params: MaskParams | None = None,
         sky &= include
     if sky.sum() < 0.05 * valid.sum():
         warnings.append("sky mask covers less than 5% of the image; metrics are unreliable "
-                        "(draw include regions on clean sky)")
+                        "(adjust sensitivity or regions)")
 
     sigma = np.array([robust_sigma((X[c] - ndimage.gaussian_filter(X[c], 3.0))[sky]) if sky.any()
                       else 0.0 for c in range(C)], np.float64)

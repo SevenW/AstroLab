@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from astrolab import display  # noqa: E402
+from astrolab import display, synth  # noqa: E402
 from astrolab.ui.mainwindow import MainWindow  # noqa: E402
 from astrolab.ui.session import MODES, UiSession  # noqa: E402
 
@@ -54,6 +54,41 @@ class UiSmoke(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(["test"])
 
+    def test_experiment_controls_update_mask_and_selected_result(self):
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        with patch.object(s.ws.siril, "available", return_value=(False, "disabled")), \
+             patch.object(s.ws.graxpert, "available", return_value=(False, "disabled")):
+            s.open_array(synth.make_field((180, 240), stars=20).image)
+            self.assertTrue(pump(self.app, lambda: len(s.ws.candidates) == 2 and s._jobs == 0))
+        c = next(c for c in s.ws.candidates if c.tool == "reference")
+        w._pick_candidate(c.uid)
+        s.run(c)
+        self.assertTrue(pump(self.app, lambda: c.ok and s._jobs == 0))
+        full = c.output.copy()
+        w.strength_slider.setValue(50)
+        w.strength_button.click()
+        self.assertTrue(pump(self.app, lambda: c.ok and c.strength == 0.5 and s._jobs == 0))
+        np.testing.assert_allclose(c.output, s.ws.input + 0.5 * (full - s.ws.input), atol=1e-7)
+        self.assertIn("50%", w.metrics.toPlainText())
+        other = next(c for c in s.ws.candidates if c.tool == "siril_native")
+        w._pick_candidate(other.uid)
+        self.assertEqual(w.strength_slider.value(), 100)
+        w._pick_candidate(c.uid)
+        self.assertEqual(w.strength_slider.value(), 50)
+
+        old_signal = s.ws.masks.signal.sum()
+        w.sensitivity_slider.setValue(8)
+        w.mask_button.click()
+        self.assertTrue(pump(self.app, lambda: s.ws.mask_params.signal_sigma == 0.8 and s._jobs == 0))
+        self.assertGreater(s.ws.masks.signal.sum(), old_signal)
+        self.assertTrue(w.grid.show_masks)
+        self.assertIn(f"Sky {s.ws.masks.summary()['sky'] * 100:.1f}%", w.mask_summary.text())
+        self.assertTrue(any("rerun" in warning for warning in c.warnings))
+        w.close()
+        s.pool.shutdown(wait=True)
+
     def test_demo_flow_modes_regions_and_screenshots(self):
         app = self.app
         s = UiSession()
@@ -76,7 +111,7 @@ class UiSmoke(unittest.TestCase):
         # draw a protect region around the nebula via the tile API
         H, W = s.ws.input.shape[1:]
         w.grid.regionFinished.emit("protect", [(0.35 * W, 0.25 * H), (0.78 * W, 0.25 * H), (0.78 * W, 0.65 * H), (0.35 * W, 0.65 * H)])
-        self.assertTrue(pump(app, lambda: s.ws.masks.signal.any() and len(s.ws.regions) == 1))
+        self.assertTrue(pump(app, lambda: s.ws.masks.signal.any() and len(s.ws.regions) == 1 and s._jobs == 0))
         self.assertTrue(pump(app, lambda: all(c.report is not None for c in s.ws.candidates)))
         for c in s.ws.candidates:
             s.run_injection(c)

@@ -22,6 +22,12 @@ from .model import DIVIDE, SUBTRACT, Candidate, derive_model
 TOOL_LABELS = {"reference": "AstroLab reference", "siril": "Siril", "siril_native": "Siril Python",
                "graxpert": "GraXpert",
                "import": "Imported"}
+MASK_CHANGED_WARNING = "sky mask changed; rerun this candidate to refit its background"
+
+
+def _uses_sky_mask(c: Candidate) -> bool:
+    return ((c.tool == "reference" and c.params.get("use_mask", True)) or
+            (c.tool == "graxpert" and c.params.get("method", "ai") != "ai"))
 
 
 def default_candidates(siril_available: bool = True, siril_version: tuple | None = None
@@ -82,13 +88,16 @@ class Workspace:
     def set_regions(self, regions, params: masks_mod.MaskParams | None = None) -> None:
         """Rebuild masks from new protect/include/exclude regions and re-score every candidate."""
         with self.lock:
-            self.regions = list(regions)
-            if params is not None:
-                self.mask_params = params
-            self.masks = masks_mod.build_masks(self.input, self.regions, self.mask_params)
+            new_regions = list(regions)
+            new_params = params if params is not None else self.mask_params
+            self.masks = masks_mod.build_masks(self.input, new_regions, new_params)
+            self.mask_params = new_params
             for c in self.candidates:
                 if c.ok:
                     self._evaluate(c)
+                    if _uses_sky_mask(c) and MASK_CHANGED_WARNING not in c.warnings:
+                        c.warnings.append(MASK_CHANGED_WARNING)
+            self.regions = new_regions
         self.emit("masks", self.masks)
         for c in self.candidates:
             self.emit("candidate", c)
@@ -126,18 +135,34 @@ class Workspace:
                 "reference": (True, "built in", None)}
 
     def _dispatch(self, c: Candidate, inp: np.ndarray, ctx: RunContext):
+        if not np.isfinite(c.strength) or not 0.0 <= c.strength <= 1.0:
+            raise ToolError("correction strength must be between 0 and 1")
         if c.tool == "reference":
-            return reference.run(inp, c.params, ctx)
-        if c.tool == "siril":
-            return self.siril.run(inp, siril.spec_from_dict(c.params), ctx, self.header)
-        if c.tool == "siril_native":
+            result = reference.run(inp, c.params, ctx)
+        elif c.tool == "siril":
+            result = self.siril.run(inp, siril.spec_from_dict(c.params), ctx, self.header)
+        elif c.tool == "siril_native":
             spec = siril.spec_from_dict(c.params)
             if not isinstance(spec, siril.SirilAuto):
                 raise ToolError("Siril Python candidate requires automatic parameters")
-            return siril.run_native_auto(inp, spec, ctx)
-        if c.tool == "graxpert":
-            return self.graxpert.run(inp, graxpert.GraXpertSpec(**c.params), ctx, self.header)
-        raise ToolError(f"unknown tool {c.tool!r}")
+            result = siril.run_native_auto(inp, spec, ctx)
+        elif c.tool == "graxpert":
+            result = self.graxpert.run(inp, graxpert.GraXpertSpec(**c.params), ctx, self.header)
+        else:
+            raise ToolError(f"unknown tool {c.tool!r}")
+        if c.strength != 1.0:
+            if ctx.cancel.is_set():
+                raise Cancelled()
+            blended = np.empty_like(inp)
+            np.subtract(result.output, inp, out=blended)
+            blended *= np.float32(c.strength)
+            blended += inp
+            result.output = blended
+            result.model = None
+            result.model_source = "derived"
+            result.warnings.append(
+                f"output blended with input at {c.strength * 100:g}% strength; model derived from the blended result")
+        return result
 
     def run(self, c: Candidate) -> Candidate:
         """Run one candidate synchronously (call from a worker thread) and score it."""
@@ -150,9 +175,12 @@ class Workspace:
         self.emit("candidate", c)
         try:
             res = self._dispatch(c, self.input, ctx)
-            self._store(c, res)
-            self._evaluate(c)
-            c.status = "done"
+            with self.lock:
+                self._store(c, res)
+                self._evaluate(c)
+                if self.masks is not ctx.masks and _uses_sky_mask(c):
+                    c.warnings.append(MASK_CHANGED_WARNING)
+                c.status = "done"
         except Cancelled:
             c.status, c.error = "cancelled", "cancelled"
         except (ToolError, ValueError, MemoryError) as e:
@@ -216,7 +244,7 @@ class Workspace:
         blobs = inject.place_blobs(self.masks, amp_sigma)
         img2 = (self.input + inject.blob_image(self.input.shape[1:], blobs, self.input.shape[0])
                 ).astype(np.float32)
-        probe = Candidate(c.label + " (injected)", c.tool, dict(c.params))
+        probe = Candidate(c.label + " (injected)", c.tool, dict(c.params), strength=c.strength)
         ev = threading.Event()
         self._cancel[c.uid] = ev
         ctx = RunContext(cancel=ev, masks=self.masks, workdir_root=self.workdir_root)
@@ -235,7 +263,7 @@ class Workspace:
         if not c.ok or c.tool == "import":
             raise ToolError("the gradient test needs a candidate this program can run again")
         grad = inject.make_gradient(self.input.shape[1:], self.masks, amp_sigma)
-        probe = Candidate(c.label + " (gradient)", c.tool, dict(c.params))
+        probe = Candidate(c.label + " (gradient)", c.tool, dict(c.params), strength=c.strength)
         ev = threading.Event()
         self._cancel[c.uid] = ev
         ctx = RunContext(cancel=ev, masks=self.masks, workdir_root=self.workdir_root)
@@ -273,6 +301,7 @@ class Workspace:
             "astrolab": __version__, "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "input": self.path, "candidate": {"label": c.label, "tool": c.tool, "params": c.params,
                                               "version": c.tool_version, "runtime_s": c.runtime_s,
+                                              "correction_strength": c.strength,
                                               "correction": c.correction, "model_source": c.model_source,
                                               "warnings": c.warnings},
             "regions": [{"kind": r.kind, "points": r.points} for r in self.regions],

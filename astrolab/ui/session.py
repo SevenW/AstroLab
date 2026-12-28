@@ -139,6 +139,14 @@ class UiSession(QObject):
     def run(self, c):
         self.submit(self.ws.run, c)
 
+    def run_with_strength(self, c, strength: float):
+        c.strength = strength
+        c.status = "running"
+        self._drop_sources(uid=c.uid)
+        self.ws.emit("candidate", c)
+        self.message.emit(f"Running {c.label} at {strength * 100:g}% strength ...")
+        self.run(c)
+
     def run_all(self):
         for c in self.ws.candidates:
             if c.status in ("pending", "failed", "cancelled"):
@@ -156,7 +164,11 @@ class UiSession(QObject):
 
     def set_regions(self, regions, params=None):
         self.message.emit("Rebuilding masks and re-scoring ...")
-        self.submit(self.ws.set_regions, regions, params)
+        def updated(_):
+            warnings = self.ws.masks.warnings
+            note = " Warning: " + "; ".join(warnings) if warnings else ""
+            self.message.emit("Masks updated. Select and run mask-dependent candidates to refit their background." + note)
+        self.submit(self.ws.set_regions, regions, params, on_done=updated)
 
     # ---------------------------------------------------- display sources
     def source(self, key: int, mode: str):

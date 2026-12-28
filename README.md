@@ -46,6 +46,25 @@ Local images in `testimages/` and generated results in `runs/` are not included 
 
 Set executable locations in File > Tool locations (or `ASTROLAB_SIRIL`, `ASTROLAB_GRAXPERT`). External commands run in isolated temp folders; your files are never touched. Orientation flips in their output are detected and corrected.
 
+The **Experiment** controls let you explore the sky/nebula trade-off:
+
+* **Nebula sensitivity** lowers or raises the detection threshold (in robust smoothed-residual
+  sigma). Move right for more potential nebulosity, then press **Apply mask** to rebuild the masks and scores.
+  The mask overlay appears automatically: green is sky, magenta is possible nebulosity.
+  User-drawn regions remain in place. Select and run the masked AstroLab reference or classical
+  GraXpert candidate to refit it; the mask does not control GraXpert AI or Siril.
+* **Correction strength** applies to the selected candidate. Press **Apply strength and
+  rerun** to blend the input and that tool's full result: 0% is the input, 100% is the
+  original result. This blends any pedestal or clipping as well as the background correction;
+  it does not change the tool's fit. Imported candidates cannot be rerun this way. Scores,
+  injection and gradient tests, displayed model, and exported output use the selected strength;
+  the exported manifest records it. For divide corrections the displayed model at partial
+  strength is derived from the blended output. Add a second candidate to compare strengths
+  side by side, and use **Parameters** to give the candidates distinct labels.
+
+Automatic detection is only a proxy: broad faint nebulosity and skyglow can be ambiguous.
+Use protect and clean-sky include regions to provide guidance, and inspect the resulting masks.
+
 When Siril is unavailable or older than 1.5, the default automatic candidate is explicitly
 labelled **Siril automatic (Python)** instead of invoking the external Siril automatic mode.
 It can also be added separately when Siril 1.5 is installed. On Siril 1.4, sample-based
