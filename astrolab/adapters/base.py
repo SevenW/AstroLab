@@ -128,7 +128,7 @@ def match_orientation(inp: np.ndarray, out: np.ndarray, *, starless: bool = Fals
     destroy the correlation, so the file reader's orientation is preserved instead of guessed.
 
     The best orientation is accepted at a correlation of 0.9, or from 0.5 when it beats every other
-    orientation by 0.4: strong but legitimate changes (stars brightened by a sharpener in a dense
+    orientation by 0.2: strong but legitimate changes (stars brightened by a sharpener in a dense
     field, 0.87 against 0.00) lower the correlation without making the orientation ambiguous."""
     if out.shape != inp.shape:
         raise ToolError(f"output shape {out.shape} differs from input {inp.shape}")
@@ -148,9 +148,9 @@ def match_orientation(inp: np.ndarray, out: np.ndarray, *, starless: bool = Fals
         scored.append((r if np.isfinite(r) else 0.0, name, fn))
     scored.sort(key=lambda s: -s[0])
     best_r, name, fn = scored[0]
-    if best_r < 0.9 and not (best_r >= 0.5 and best_r - scored[1][0] >= 0.4):
+    if best_r < 0.9 and not (best_r >= 0.5 and best_r - scored[1][0] >= 0.2):
         raise ImageMismatchError(f"output does not match the input image (best correlation {best_r:.2f}, "
-                                 f"next best {scored[1][0]:.2f}; needs 0.50 and a lead of 0.40, or 0.90)")
+                                 f"next best {scored[1][0]:.2f}; needs 0.50 and a lead of 0.20, or 0.90)")
 
     def fix(a):
         return np.ascontiguousarray(fn(a))

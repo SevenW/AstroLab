@@ -107,6 +107,25 @@ class LabMetrics(unittest.TestCase):
 
 
 class LabCommands(unittest.TestCase):
+    def test_cosmic_sharpen_accepts_reported_correlation_pair(self):
+        inp = synth.make_field((200, 300), stars=60).image
+        ref = inp.mean(0)
+        noise = np.random.default_rng(0).normal(0, (ref - ref.mean()).std(), ref.shape).astype(np.float32)
+        expected = (inp + 1.48 * noise[None] + 0.58 * inp[:, ::-1]).astype(np.float32)
+        scores = [np.corrcoef(ref.ravel(), candidate.mean(0).ravel())[0, 1]
+                  for candidate in (expected, expected[:, ::-1], expected[:, :, ::-1],
+                                    expected[:, ::-1, ::-1])]
+        self.assertEqual(f"{scores[0]:.2f}", "0.51")
+        self.assertEqual(f"{max(scores[1:]):.2f}", "0.27")
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: name, models=lambda mode: "models")
+        for output in (expected, expected[:, ::-1]):
+            with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                    patch.object(adapter, "_run_script", return_value=(output, None, "GPU log")):
+                result = env.run(labs.TOOLS["cc_sharpen"], {}, inp, None, RunContext(), {})
+            np.testing.assert_array_equal(result.output, expected)
+
     def test_denoise_accepts_unambiguous_lower_correlation(self):
         inp = field((200, 300), stars=60)
         ref = inp.mean(0)

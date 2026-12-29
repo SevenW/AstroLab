@@ -77,7 +77,7 @@ methods.
 
 * The injection test reported about 0.6–0.7% loss for every method, so it does not separate them on this image.
 * AstroLab rejects an output that does not correlate with the input (it checks for flips this way): the best
-  orientation needs a correlation of 0.9, or 0.5 when it beats every other orientation by 0.4. A very strong
+  orientation needs a correlation of 0.9, or 0.5 when it beats every other orientation by 0.2. A very strong
   removed gradient can trip this check for any tool: Siril's RBF output with 1000 sigma of added skyglow
   (correlation 0.57, rejected before the threshold was lowered) and Nox at stiffness 1.0 with 160 sigma
   (0.90, measured before the 0.6 rule was added) were rejected.

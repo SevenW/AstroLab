@@ -142,9 +142,12 @@ class Orientation(unittest.TestCase):
             np.testing.assert_array_equal(out, changed)
         with self.assertRaises(ToolError):              # correlation below 0.50
             match_orientation(f.image, f.image + 1.9 * noise[None])
-        ambiguous = f.image + 1.5 * noise[None] + 0.5 * f.image[:, ::-1]
-        self.assertGreater(np.corrcoef(L.ravel(), ambiguous.mean(0).ravel())[0, 1], 0.50)
-        with self.assertRaisesRegex(ToolError, "next best .*lead of 0.40"):
+        ambiguous = f.image + 1.43 * noise[None] + 0.7 * f.image[:, ::-1]
+        best = np.corrcoef(L.ravel(), ambiguous.mean(0).ravel())[0, 1]
+        second = np.corrcoef(L.ravel(), ambiguous.mean(0)[::-1].ravel())[0, 1]
+        self.assertGreater(best, 0.50)
+        self.assertLess(best - second, 0.20)
+        with self.assertRaisesRegex(ToolError, "next best .*lead of 0.20"):
             match_orientation(f.image, ambiguous)
         with self.assertRaises(ToolError):              # ambiguous vertical orientation
             match_orientation(f.image, f.image + f.image[:, ::-1])
