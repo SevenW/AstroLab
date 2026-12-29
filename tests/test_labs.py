@@ -11,7 +11,7 @@ import numpy as np
 
 from astrolab import labs, synth
 from astrolab.adapters import labref, rcastro, siril
-from astrolab.adapters.base import ImageMismatchError, RunContext, RunResult, ToolError, match_orientation
+from astrolab.adapters.base import Cancelled, ImageMismatchError, RunContext, RunResult, ToolError, match_orientation
 from astrolab.metrics import lab as lm
 
 
@@ -168,6 +168,78 @@ class LabCommands(unittest.TestCase):
                              return_value=(np.zeros_like(inp), None, "GPU log")) as run:
             with self.assertRaises(ImageMismatchError):
                 env.run(labs.TOOLS["graxpert_denoise"], {"device": "gpu"}, inp, None, RunContext(), {})
+            self.assertEqual(run.call_count, 1)
+
+    def test_syqon_retries_all_black_gpu_output_on_cpu(self):
+        inp = field((64, 80), stars=20)
+        expected = inp * 0.75
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Starless.py")
+        for black in (0.0, -0.001):
+            scripts = []
+
+            def run_script(image, header, script, ctx, roworder="TOP-DOWN"):
+                scripts.append(script)
+                self.assertIn("load starless_in", script)
+                self.assertEqual(roworder, "BOTTOM-UP")
+                return (expected, None, "CPU log") if "--no_gpu" in script else (
+                    np.full_like(image, black), None, "GPU log")
+
+            with self.subTest(black=black), \
+                    patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                    patch.object(adapter, "_run_script", side_effect=run_script):
+                result = env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
+            np.testing.assert_array_equal(result.output, expected)
+            self.assertEqual(len(scripts), 2)
+            self.assertNotIn("--no_gpu", scripts[0])
+            self.assertIn("--no_gpu", result.script)
+            self.assertIn("retried on CPU", result.warnings[0])
+            self.assertIn("GPU log", result.log)
+            self.assertIn("CPU log", result.log)
+
+    def test_syqon_black_cpu_output_fails_without_further_retry(self):
+        inp = field((64, 80), stars=20)
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Starless.py")
+        black = np.zeros_like(inp)
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", side_effect=[
+                    (black, None, "GPU log"), (black, None, "CPU log")]) as run:
+            with self.assertRaisesRegex(ToolError, "CPU retry failed.*all-black") as raised:
+                env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
+            self.assertEqual(run.call_count, 2)
+            self.assertIn("GPU log", raised.exception.log)
+            self.assertIn("CPU log", raised.exception.log)
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", return_value=(black, None, "CPU log")) as run:
+            with self.assertRaisesRegex(ImageMismatchError, "all-black"):
+                env.run(labs.TOOLS["syqon_starless"], {"device": "cpu"}, inp, None, RunContext(), {})
+            self.assertEqual(run.call_count, 1)
+
+    def test_syqon_does_not_retry_valid_dim_results_errors_or_cancellation(self):
+        inp = field((64, 80), stars=20)
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Starless.py")
+        dim = inp * 1e-8
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", return_value=(dim, None, "GPU log")) as run:
+            result = env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
+            np.testing.assert_array_equal(result.output, dim)
+            self.assertEqual(run.call_count, 1)
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", side_effect=ToolError("model missing")) as run:
+            with self.assertRaisesRegex(ToolError, "model missing"):
+                env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
+            self.assertEqual(run.call_count, 1)
+        ctx = RunContext()
+        ctx.cancel.set()
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", return_value=(np.zeros_like(inp), None, "GPU log")) as run:
+            with self.assertRaises(Cancelled):
+                env.run(labs.TOOLS["syqon_starless"], {}, inp, None, ctx, {})
             self.assertEqual(run.call_count, 1)
 
     def test_star_tools_use_documented_commands_and_saved_starless_output(self):

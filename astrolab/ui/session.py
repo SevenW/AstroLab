@@ -445,6 +445,40 @@ class UiSession(QObject):
             return out
         self.submit(job, on_done=on_done or (lambda r: self.message.emit(f"Exported {r['image']}")))
 
+    def export_star_layers(self, folder: str, candidate=None, on_done=None):
+        """Export full-resolution linear starless and signed stars layers, not display stretches."""
+        from ..adapters.base import RunContext
+        inp = self.sync_lab("stars")
+        stage = self.pipeline.output("stars")
+        if inp is None or (candidate is None and (stage is None or stage.starless is None)):
+            self.message.emit("Select a finished Stars candidate or apply/import a starless layer before exporting.")
+            return
+        lab = self.labs["stars"]
+        ctx = RunContext()
+        warnings = []
+        stem = os.path.splitext(inp.name)[0] or "image"
+
+        def job():
+            if candidate is not None:
+                starless, res = lab.apply(candidate, ctx)
+                warnings.extend(res.warnings)
+            else:
+                starless = stage.starless
+            os.makedirs(folder, exist_ok=True)
+            out = {layer: os.path.join(folder, f"{stem}_{layer}.fit") for layer in ("starless", "stars")}
+            fileio.write_fits(out["starless"], starless, inp.header, roworder="BOTTOM-UP")
+            fileio.write_fits(out["stars"], inp.data - starless, inp.header, roworder="BOTTOM-UP")
+            return out
+
+        def done(files):
+            for warning in warnings:
+                self.message.emit(warning)
+            if on_done is not None:
+                on_done(files)
+            else:
+                self.message.emit(f"Exported {files['starless']} and {files['stars']}")
+        self.submit(job, on_done=done)
+
     def run(self, c):
         if self.ws.input is None:
             self.message.emit("Open an image before running a candidate.")

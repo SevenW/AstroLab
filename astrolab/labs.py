@@ -376,23 +376,34 @@ class ToolEnv:
         commands = [cmd]
         if tool.key == "syqon_starless":
             commands.append("load starless_in")
+
+        def run_commands(commands):
+            result = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
+                                   must_change=True, starless=tool.step == "stars")
+            if tool.key == "syqon_starless" and np.max(result.output) <= 0:
+                err = ImageMismatchError("SyQon Starless produced an all-black (non-positive) image")
+                err.log = result.log
+                raise err
+            return result
+
         try:
-            res = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
-                                must_change=True, starless=tool.step == "stars")
+            res = run_commands(commands)
         except ImageMismatchError as err:
-            if tool.key != "prism" or p["device"] != "gpu":
+            if tool.key not in ("prism", "syqon_starless") or p["device"] != "gpu":
                 raise
             if ctx.cancel.is_set():
                 raise Cancelled() from err
             gpu_log = getattr(err, "log", "")
             err.__traceback__ = None
-            warning = "Prism GPU output did not match the input; retried on CPU"
+            warning = ("Prism GPU output did not match the input; retried on CPU" if tool.key == "prism"
+                       else "SyQon Starless GPU output was all-black; retried on CPU")
             ctx.say(warning)
             cpu_args = _script_args(tool.key, {**p, "device": "cpu"}, fwhm)
             cpu_commands = [" ".join(head + cpu_args)]
+            if tool.key == "syqon_starless":
+                cpu_commands.append("load starless_in")
             try:
-                res = siril.run_lab(inp, header, cpu_commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
-                                    must_change=True)
+                res = run_commands(cpu_commands)
             except ToolError as cpu_err:
                 failure = ToolError(f"{warning}; CPU retry failed: {cpu_err}")
                 failure.log = "\n".join(filter(None, (gpu_log, warning, getattr(cpu_err, "log", ""))))

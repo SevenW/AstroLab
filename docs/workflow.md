@@ -296,6 +296,8 @@ comes from the file's row order, and AstroLab passes standard bottom-up FITS to 
 Imported starless layers must likewise have the correct file orientation and dimensions.
 Tool failures, missing outputs and unchanged Siril script results still report errors. The F2
 stars layer is derived from the input minus this loaded starless image, not a separate starmask file.
+SyQon Starless output with no positive pixels is rejected as all-black. A GPU run is retried
+once on CPU, with both logs retained and a warning; an all-black CPU result still fails.
 
 Use a full-resolution region for comparisons: downscaling alters small stars and their artefacts.
 Unavailable tools and model/licence errors are shown rather than replaced with another algorithm.
@@ -328,8 +330,15 @@ both layer views before choosing a result.
 **Use selected on the full image** runs the selected candidate at full resolution (or reuses a
 whole-image preview). The step keeps the original input pixels and attaches the chosen starless
 layer, including tool/parameter provenance. StretchLab therefore receives both the original and
-starless layers for independent stretching. **Export input**, **Import starless layer** (same-size,
-linear FITS/TIFF, with mono expansion and orientation matching), and **Skip step** remain available.
+starless layers for independent stretching. **Import starless layer** loads a same-size linear
+FITS/TIFF made in another program (with mono expansion and file row-order handling), attaches it
+to the unchanged input and makes it available to StretchLab. It does not import a stars-only image.
+**Export Starless & Stars** writes `<name>_starless.fit` and `<name>_stars.fit` as full-resolution,
+bottom-up float32 FITS. With a finished candidate selected, it runs that candidate at full
+resolution (or reuses a whole-image preview) without changing the applied workflow result.
+With no candidate selected, it exports the applied/imported layer. The stars file is the signed
+input-minus-starless difference; neither file contains the display stretch.
+**Export input** and **Skip step** remain available.
 
 Interfaces verified against [Siril's StarNet command](https://siril.readthedocs.io/en/stable/Commands.html#starnet),
 [RC-Astro's CLI installation guide](https://www.rc-astro.com/stand-alone-rc-astro-tools-installation-instructions/)
@@ -341,6 +350,8 @@ neural-network tools still require validation with your installed executables, l
 
 **Export linear result** writes `<name>_linear.fit`, `<name>_starless.fit` (when there is a
 starless layer) and `<name>_workflow.json` with the steps, the files and the SPCC summary.
-**Open in StretchLab** exports to a folder you choose and starts StretchLab with
+**Open in StretchLab** automatically exports to a unique `astrolab_stretchlab_` folder in the
+system temporary directory (kept for StretchLab to read) and starts StretchLab without a
+folder dialog. **Export linear result** still asks for your chosen destination. The launch command is
 `run_stretchlab.bat|.sh <name>_linear.fit [--starless <name>_starless.fit]`. The launcher is taken
 from `ASTROLAB_STRETCHLAB`, File > Tool locations, or a `StretchLab` folder next to AstroLab.

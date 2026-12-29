@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import os
+import tempfile
 
 from PySide6.QtCore import QObject, Qt
 from PySide6.QtGui import QFontDatabase
@@ -711,8 +712,12 @@ class StretchPage(StepPage):
         launcher = self.window.stretchlab_launcher()
         if launcher is None:
             return
-        folder = self._ask_folder()
-        if not folder:
+        if self.session.pipeline.final() is None:
+            return
+        try:
+            folder = tempfile.mkdtemp(prefix="astrolab_stretchlab_")
+        except OSError as e:
+            self.session.message.emit(f"Could not create StretchLab hand-off folder: {e}")
             return
 
         def launch(files):

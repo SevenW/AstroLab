@@ -835,6 +835,99 @@ class WorkflowUi(unittest.TestCase):
         self.assertIs(s.pipeline.output("stars").data, inp.data)
         np.testing.assert_allclose(s.pipeline.output("stars").starless, imported)
 
+    def test_export_starless_and_signed_stars_uses_full_resolution_without_applying(self):
+        from astrolab.adapters.base import RunResult
+        from astrolab import labs
+        s = UiSession()
+        w = MainWindow(s)
+        self.addCleanup(s.pool.shutdown, wait=True)
+        self.addCleanup(w.close)
+        s.open_array(self.img, "m45.fit")
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+        s.skip_step("bge")
+        w.goto("stars")
+        page = w.pages["stars"]
+        self.assertFalse(page.export_layers_button.isEnabled())
+        inp = s.pipeline.input_for("stars")
+        expected = inp.data + np.float32(0.001)
+        c = page.lab.candidates[0]
+        page.lab.preview = labs.Preview(size=64)
+        c.output, c.status = expected[:, :64, :64], "done"
+        page.refresh()
+        page._select(c.uid)
+        self.assertTrue(page.export_layers_button.isEnabled())
+        folder = os.path.join(self.tmp, "selected-layers")
+        with patch("astrolab.ui.labpage.QFileDialog.getExistingDirectory", return_value=folder), \
+                patch.object(s.lab_env, "run", return_value=RunResult(expected)) as run:
+            page.export_layers_button.click()
+            self.assertTrue(pump(self.app, lambda: s._jobs == 0))
+            self.assertEqual(run.call_count, 1)
+            np.testing.assert_array_equal(run.call_args.args[2], inp.data)
+        starless_path = os.path.join(folder, "m45_starless.fit")
+        stars_path = os.path.join(folder, "m45_stars.fit")
+        starless, stars = fileio.load(starless_path), fileio.load(stars_path)
+        self.assertEqual(starless.meta["roworder"], "BOTTOM-UP")
+        self.assertEqual(stars.meta["roworder"], "BOTTOM-UP")
+        np.testing.assert_array_equal(starless.data, expected)
+        np.testing.assert_array_equal(stars.data, inp.data - expected)
+        self.assertLess(float(stars.data.max()), 0)
+        self.assertIsNone(s.pipeline.output("stars"))
+        s.import_step("stars", starless_path, starless=True)
+        self.assertTrue(pump(self.app, lambda: s._jobs == 0))
+        page.list.setCurrentRow(-1)
+        page.refresh()
+        self.assertTrue(page.export_layers_button.isEnabled())
+        imported_folder = os.path.join(self.tmp, "imported-layers")
+        with patch("astrolab.ui.labpage.QFileDialog.getExistingDirectory", return_value=imported_folder), \
+                patch.object(s.lab_env, "run") as run:
+            page.export_layers_button.click()
+            self.assertTrue(pump(self.app, lambda: s._jobs == 0))
+            run.assert_not_called()
+        np.testing.assert_array_equal(fileio.load(os.path.join(imported_folder, "m45_starless.fit")).data, expected)
+        np.testing.assert_array_equal(fileio.load(os.path.join(imported_folder, "m45_stars.fit")).data,
+                                      inp.data - expected)
+
+    def test_open_stretchlab_hands_off_both_layers_without_folder_dialog(self):
+        s = UiSession()
+        w = MainWindow(s)
+        self.addCleanup(s.pool.shutdown, wait=True)
+        self.addCleanup(w.close)
+        s.open_array(self.img, "m45.fit")
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+        s.skip_step("bge")
+        inp = s.pipeline.input_for("stars")
+        expected = inp.data * 0.8
+        path = os.path.join(self.tmp, "imported.fit")
+        fileio.write_fits(path, expected, roworder="BOTTOM-UP")
+        s.import_step("stars", path, starless=True)
+        self.assertTrue(pump(self.app, lambda: s._jobs == 0))
+        w.goto("stretch")
+        page = w.pages["stretch"]
+        folder = os.path.join(self.tmp, "handoff")
+        with patch.object(w, "stretchlab_launcher", return_value="run_stretchlab.bat"), \
+                patch("astrolab.ui.steps.tempfile.mkdtemp", return_value=folder), \
+                patch("astrolab.ui.steps.QFileDialog.getExistingDirectory",
+                      side_effect=AssertionError("unexpected folder dialog")), \
+                patch("astrolab.workflow.launch_stretchlab") as launch:
+            page.open_stretchlab()
+            self.assertTrue(pump(self.app, lambda: launch.called and s._jobs == 0))
+            launcher, image, starless = launch.call_args.args
+            self.assertEqual(launcher, "run_stretchlab.bat")
+            np.testing.assert_array_equal(fileio.load(image).data, inp.data)
+            np.testing.assert_array_equal(fileio.load(starless).data, expected)
+            self.assertTrue(os.path.isfile(os.path.join(folder, "m45_workflow.json")))
+        messages = []
+        s.message.connect(messages.append)
+        with patch.object(w, "stretchlab_launcher", return_value="run_stretchlab.bat"), \
+                patch("astrolab.ui.steps.tempfile.mkdtemp", side_effect=OSError("disk full")):
+            page.open_stretchlab()
+        self.assertIn("Could not create StretchLab hand-off folder: disk full", messages[-1])
+        with patch("astrolab.ui.steps.QFileDialog.getExistingDirectory", return_value="") as dialog, \
+                patch.object(s, "export_final") as export:
+            page.export()
+            dialog.assert_called_once()
+            export.assert_not_called()
+
     def test_f2_stretch_preserves_coloured_wings_without_changing_other_views(self):
         from astrolab.ui.labpage import LabViewer
         s = UiSession()

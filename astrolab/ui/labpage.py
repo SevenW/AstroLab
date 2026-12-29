@@ -13,7 +13,7 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFontDatabase, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
                                QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPlainTextEdit,
                                QPushButton, QSpinBox, QSplitter, QTextBrowser, QToolButton, QVBoxLayout, QWidget)
 
@@ -678,10 +678,20 @@ class LabPage(ExternalPage):
         self.export_button.clicked.connect(self.export_input)
         self.import_button = QPushButton("Import starless layer ..." if self.starless else "Import result ...")
         self.import_button.clicked.connect(self.import_result)
+        if self.starless:
+            self.import_button.setToolTip("Load a full-resolution linear starless image made elsewhere. "
+                                         "The original is kept unchanged; stars are input minus this layer.")
         row = QHBoxLayout()
         row.addWidget(self.export_button)
         row.addWidget(self.import_button)
         lay.addLayout(row)
+        if self.starless:
+            self.export_layers_button = QPushButton("Export Starless & Stars ...")
+            self.export_layers_button.setToolTip("Export the selected candidate at full resolution, or the "
+                                                 "applied/imported layers if no candidate is selected. "
+                                                 "Writes linear float32 FITS, not display stretches.")
+            self.export_layers_button.clicked.connect(self.export_layers)
+            lay.addWidget(self.export_layers_button)
         self.skip_button = QPushButton("Skip step")
         self.skip_button.clicked.connect(lambda: session.skip_step(key))
         self.clear_button = QPushButton("Remove result")
@@ -1095,6 +1105,19 @@ class LabPage(ExternalPage):
             self._timer.start()
         self.refresh()
 
+    def export_layers(self):
+        c = self._selected()
+        out = self.session.pipeline.output("stars")
+        if c is not None and not c.ok:
+            self.session.message.emit("Run the selected Stars candidate before exporting its layers.")
+            return
+        if c is None and (out is None or out.starless is None):
+            self.session.message.emit("Select a finished Stars candidate or apply/import a starless layer.")
+            return
+        folder = QFileDialog.getExistingDirectory(self.window, "Export Starless & Stars", self._default_dir())
+        if folder:
+            self.session.export_star_layers(folder, candidate=c)
+
     def _buttons(self, inp=None, out=None):
         p = self.session.pipeline
         inp = inp if inp is not None else p.input_for(self.key)
@@ -1113,6 +1136,9 @@ class LabPage(ExternalPage):
         self.remove_button.setEnabled(c is not None)
         for b in (self.export_button, self.import_button, self.skip_button):
             b.setEnabled(have and not applying)
+        if self.starless:
+            layers = c.ok if c is not None else out is not None and out.starless is not None
+            self.export_layers_button.setEnabled(have and not applying and layers)
         self.clear_button.setEnabled(out is not None)
         self.next_button.setEnabled(out is not None)
         if not have:
