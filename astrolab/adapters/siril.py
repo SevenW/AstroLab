@@ -33,7 +33,7 @@ import numpy as np
 
 from .. import fileio
 from ..model import SUBTRACT
-from .base import (Cancelled, ImageMismatchError, RunContext, RunResult, TempDir, ToolError, find_executable,
+from .base import (Cancelled, RunContext, RunResult, TempDir, ToolError, find_executable,
                    match_orientation, run_process)
 
 MIN_VERSION_SAMPLE = (1, 2, 0)
@@ -562,18 +562,21 @@ class SirilAdapter:
                          out_header, script)
 
     def run_lab(self, inp: np.ndarray, header, commands: list[str], ctx: RunContext,
-                need: tuple = MIN_VERSION_LAB, what: str = "This tool", must_change: bool = False) -> RunResult:
+                need: tuple = MIN_VERSION_LAB, what: str = "This tool", must_change: bool = False,
+                starless: bool = False) -> RunResult:
         """Run lab commands on ``inp`` in 32-bit float.  With ``must_change``, an output identical
-        to the input (a Python script that failed without stopping Siril) is an error."""
+        to the input (a Python script that failed without stopping Siril) is an error.
+        Starless runs use standard FITS row order rather than content-based orientation matching."""
         self._require(need, what, ctx)
         script = lab_script(commands, need)
         t0 = time.perf_counter()
-        out, _, text = self._run_script(inp, header, script, ctx)
+        out, _, text = self._run_script(inp, header, script, ctx,
+                                       roworder="BOTTOM-UP" if starless else "TOP-DOWN")
         if out.shape[0] == 1 and inp.shape[0] == 3:
             out = np.repeat(out, 3, axis=0)
         try:
-            out, note, _ = match_orientation(inp, out)
-        except ImageMismatchError as err:
+            out, note, _ = match_orientation(inp, out, starless=starless)
+        except ToolError as err:
             err.log = text
             raise
         out = out.astype(np.float32)

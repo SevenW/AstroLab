@@ -362,7 +362,7 @@ class ToolEnv:
         siril = self.siril()
         if tool.family == "siril":
             return siril.run_lab(inp, header, _siril_commands(tool.key, p, fwhm), ctx, what=tool.label,
-                                 must_change=tool.step == "stars")
+                                 must_change=tool.step == "stars", starless=tool.step == "stars")
         from .adapters.siril import MIN_VERSION_PYSCRIPT, _quote
         args = _script_args(tool.key, p, fwhm)
         path = self.script_for(tool)
@@ -378,7 +378,7 @@ class ToolEnv:
             commands.append("load starless_in")
         try:
             res = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
-                                must_change=True)
+                                must_change=True, starless=tool.step == "stars")
         except ImageMismatchError as err:
             if tool.key != "prism" or p["device"] != "gpu":
                 raise

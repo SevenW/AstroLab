@@ -322,7 +322,7 @@ class UiSession(QObject):
             data = img.data
             if data.shape[0] != inp.data.shape[0] and data.shape[0] == 1:
                 data = np.repeat(data, inp.data.shape[0], axis=0)
-            data, note, _ = match_orientation(inp.data, data)
+            data, note, _ = match_orientation(inp.data, data, starless=starless)
             name = os.path.basename(path)
             if starless:
                 return replace(inp, label=f"Starless layer: {name}", starless=data,

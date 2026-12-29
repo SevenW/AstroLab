@@ -11,7 +11,7 @@ import numpy as np
 
 from astrolab import labs, synth
 from astrolab.adapters import labref, rcastro, siril
-from astrolab.adapters.base import ImageMismatchError, RunContext, RunResult, ToolError
+from astrolab.adapters.base import ImageMismatchError, RunContext, RunResult, ToolError, match_orientation
 from astrolab.metrics import lab as lm
 
 
@@ -114,7 +114,7 @@ class LabCommands(unittest.TestCase):
         adapter._version = (1, 4, 6)
         scripts = []
 
-        def run_script(image, header, script, ctx):
+        def run_script(image, header, script, ctx, roworder="TOP-DOWN"):
             scripts.append(script)
             if "--no-gpu" in script:
                 return expected, None, "CPU log"
@@ -197,6 +197,7 @@ class LabCommands(unittest.TestCase):
         env.run(labs.TOOLS["starnet"], {"upscale": True}, inp, None, RunContext(), {})
         self.assertEqual(seen[-1][0], ["starnet -stretch -nostarmask -stride=256 -upscale"])
         self.assertTrue(seen[-1][1]["must_change"])
+        self.assertTrue(seen[-1][1]["starless"])
         env.run(labs.TOOLS["sxt"], {"device": "cpu"}, inp, None, RunContext(), {})
         self.assertEqual(seen[-1], ("sxt", [], "cpu"))
         env.run(labs.TOOLS["syqon_starless"], {"device": "cpu", "model": "axiom3"},
@@ -205,6 +206,7 @@ class LabCommands(unittest.TestCase):
                                       "--axiom3 --no_gpu", "load starless_in"])
         self.assertEqual(seen[-1][1]["need"], siril.MIN_VERSION_PYSCRIPT)
         self.assertTrue(seen[-1][1]["must_change"])
+        self.assertTrue(seen[-1][1]["starless"])
 
     def test_sxt_adapter_loads_starless_pixels_and_reports_failure(self):
         from astrolab import fileio
@@ -227,6 +229,62 @@ class LabCommands(unittest.TestCase):
                 patch.object(rcastro, "run_process", return_value=(1, "SXT licence missing")):
             with self.assertRaisesRegex(ToolError, "SXT licence missing"):
                 adapter.run("sxt", [], inp, RunContext())
+
+    def test_all_star_tools_accept_low_correlation_and_preserve_fits_orientation(self):
+        from astrolab import fileio
+        inp = synth.make_field((96, 128), seed=4, stars=150, gradient_amp=0,
+                               nebula_amp=0.0005, noise=0).image
+        expected = synth.make_field((96, 128), seed=4, stars=0, gradient_amp=0,
+                                    nebula_amp=0.0005, noise=0).image
+        self.assertLess(abs(np.corrcoef(inp.mean(0).ravel(), expected.mean(0).ravel())[0, 1]), 0.1)
+        with self.assertRaises(ImageMismatchError):
+            match_orientation(inp, expected)
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        rc = rcastro.RcAstroAdapter("rc-astro")
+        env = labs.ToolEnv(lambda: adapter, lambda: rc, scripts=lambda name: "Starless.py")
+
+        def process(cmd, folder, ctx):
+            if cmd[1] == "sxt":
+                src, dst = cmd[-1], cmd[cmd.index("-o") + 1]
+            else:
+                src, dst = os.path.join(folder, "in.fit"), os.path.join(folder, "out.fit")
+                with open(os.path.join(folder, "script.ssf"), encoding="utf-8") as fh:
+                    script = fh.read()
+                if "pyscript" in script:
+                    self.assertIn("load starless_in", script)
+            image = fileio.load(src)
+            self.assertEqual(image.meta["roworder"], "BOTTOM-UP")
+            np.testing.assert_array_equal(image.data, inp)
+            fileio.write_fits(dst, expected, roworder="BOTTOM-UP")
+            return 0, "star removal completed"
+
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(rc, "available", return_value=(True, "rc-astro")), \
+                patch.object(siril, "run_process", side_effect=process), \
+                patch.object(rcastro, "run_process", side_effect=process):
+            for key in ("starnet", "sxt", "syqon_starless"):
+                with self.subTest(tool=key):
+                    result = env.run(labs.TOOLS[key], {}, inp, None, RunContext(), {})
+                    np.testing.assert_array_equal(result.output, expected)
+                    self.assertEqual(result.log, "star removal completed")
+
+    def test_starless_validation_keeps_shape_and_script_failure_checks(self):
+        inp = field((64, 80), stars=20)
+        with self.assertRaisesRegex(ToolError, "shape"):
+            match_orientation(inp, inp[:, :32], starless=True)
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", return_value=(inp.copy(), None, "Error: model missing")):
+            with self.assertRaisesRegex(ToolError, "left the image unchanged") as raised:
+                adapter.run_lab(inp, None, ["starnet"], RunContext(), must_change=True, starless=True)
+            self.assertIn("model missing", raised.exception.log)
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", return_value=(inp[:, :32], None, "tool log")):
+            with self.assertRaisesRegex(ToolError, "shape") as raised:
+                adapter.run_lab(inp, None, ["starnet"], RunContext(), starless=True)
+            self.assertEqual(raised.exception.log, "tool log")
 
     def test_siril_commands(self):
         p = labs.TOOLS["siril_rl"].coerce({"psf": "gaussian", "fwhm": 0, "iterations": 15, "reg": "tv",
@@ -294,7 +352,8 @@ class LabCommands(unittest.TestCase):
             def available(self):
                 return True, "siril 1.4.6"
 
-            def run_lab(self, inp, header, commands, ctx, need=None, what="", must_change=False):
+            def run_lab(self, inp, header, commands, ctx, need=None, what="", must_change=False,
+                        starless=False):
                 seen["cmd"] = commands[0]
                 log = ("log: Cosmic Clarity script 1.6.0: /s/CosmicClarity_Native.py\n"
                        "log: Using MPS (Apple Silicon)\nlog: Done.")

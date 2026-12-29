@@ -91,7 +91,11 @@ class RcAstroAdapter:
         out = img.data
         if out.shape[0] == 1 and inp.shape[0] == 3:
             out = np.repeat(out, 3, axis=0)
-        out, note, _ = match_orientation(inp, out)
+        try:
+            out, note, _ = match_orientation(inp, out, starless=product == "sxt")
+        except ToolError as err:
+            err.log = text
+            raise
         warnings = [note] if note else []
         return RunResult(out.astype(np.float32), version=f"rc-astro {product}", runtime_s=time.perf_counter() - t0,
                          warnings=warnings, log=text, script=" ".join(os.path.basename(c) if c in (src, dst) else c

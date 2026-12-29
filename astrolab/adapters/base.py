@@ -120,17 +120,20 @@ def _luma(a: np.ndarray, f: int) -> np.ndarray:
     return m[:h, :w].reshape(h // f, f, w // f, f).mean(axis=(1, 3))
 
 
-def match_orientation(inp: np.ndarray, out: np.ndarray):
+def match_orientation(inp: np.ndarray, out: np.ndarray, *, starless: bool = False):
     """Validate that ``out`` shows the same sky as ``inp``; undo a vertical/horizontal flip some
     tools introduce.  Returns (out, note, fix) where ``fix`` applies the same correction to another
     array (for example the tool's own background model).  Raises ToolError if the shapes differ or
-    nothing correlates.
+    nothing correlates. For starless layers, only the shape is checked: removing stars can
+    destroy the correlation, so the file reader's orientation is preserved instead of guessed.
 
     The best orientation is accepted at a correlation of 0.9, or from 0.6 when it beats every other
     orientation by 0.4: strong but legitimate changes (stars brightened by a sharpener in a dense
     field, 0.87 against 0.00) lower the correlation without making the orientation ambiguous."""
     if out.shape != inp.shape:
         raise ToolError(f"output shape {out.shape} differs from input {inp.shape}")
+    if starless:
+        return out, "", np.ascontiguousarray
     f = max(1, min(inp.shape[1:]) // 256)
     ref = _luma(inp, f).ravel()
     ref = ref - ref.mean()

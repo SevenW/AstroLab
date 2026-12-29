@@ -760,7 +760,8 @@ class NoxBackground(unittest.TestCase):
         def version(self):
             return self._version
 
-        def run_lab(self, inp, header, commands, ctx, need=None, what="", must_change=False):
+        def run_lab(self, inp, header, commands, ctx, need=None, what="", must_change=False,
+                    starless=False):
             self.commands += commands
             out = (inp - self.ramp + np.float32(0.001)).astype(np.float32)
             return RunResult(out, version="Siril 1.4.6", log="log: VeraLux Nox 1.1.0: /s/VeraLux_Nox.py")

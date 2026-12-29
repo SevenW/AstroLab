@@ -835,6 +835,27 @@ class WorkflowUi(unittest.TestCase):
         self.assertIs(s.pipeline.output("stars").data, inp.data)
         np.testing.assert_allclose(s.pipeline.output("stars").starless, imported)
 
+    def test_import_starless_accepts_low_correlation_in_file_orientation(self):
+        s = UiSession()
+        self.addCleanup(s.pool.shutdown, wait=True)
+        inp = synth.make_field((96, 128), seed=4, stars=150, gradient_amp=0,
+                               nebula_amp=0.0005, noise=0).image
+        expected = synth.make_field((96, 128), seed=4, stars=0, gradient_amp=0,
+                                    nebula_amp=0.0005, noise=0).image
+        self.assertLess(abs(np.corrcoef(inp.mean(0).ravel(), expected.mean(0).ravel())[0, 1]), 0.1)
+        s.open_array(inp)
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+        s.skip_step("bge")
+        stage_input = s.pipeline.input_for("stars")
+        path = os.path.join(self.tmp, "starless.fit")
+        fileio.write_fits(path, expected, roworder="BOTTOM-UP")
+        s.import_step("stars", path, starless=True)
+        self.assertTrue(pump(self.app, lambda: s._jobs == 0))
+        stage = s.pipeline.output("stars")
+        self.assertIsNotNone(stage)
+        self.assertIs(stage.data, stage_input.data)
+        np.testing.assert_array_equal(stage.starless, expected)
+
     def test_manual_crop_step_and_persisted_options(self):
         s = UiSession()
         w = MainWindow(s)

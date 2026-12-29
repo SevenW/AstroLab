@@ -288,6 +288,13 @@ Check the F2 view for nebula structure accidentally removed with the stars.
 | StarXTerminator | Install the RC-Astro CLI and activate its SXT licence. AstroLab runs `rc-astro sxt` with the selected device and float32 FITS output. |
 | SyQon Starless | Install/update `SyQon/Starless.py` with Siril's Scripts > Get scripts, or set the siril-scripts folder in AstroLab. Siril 1.4+ is required. Zenith downloads on first use; Axiom V3 needs its model in Siril's user-data `syqon_starless` folder. Tile size, overlap and GPU/CPU controls map to the script's programmatic interface. AstroLab explicitly loads the saved `starless_in` result so a failed in-place update cannot be mistaken for success. |
 
+Starless layers are checked for matching dimensions, not pixel correlation with the input:
+removing bright stars can leave almost no correlation in a star-dominated field. Orientation
+comes from the file's row order, and AstroLab passes standard bottom-up FITS to all three tools.
+Imported starless layers must likewise have the correct file orientation and dimensions.
+Tool failures, missing outputs and unchanged Siril script results still report errors. The F2
+stars layer is derived from the input minus this loaded starless image, not a separate starmask file.
+
 Use a full-resolution region for comparisons: downscaling alters small stars and their artefacts.
 Unavailable tools and model/licence errors are shown rather than replaced with another algorithm.
 Model downloads, network access and licence activation are managed by the installed tools, not
