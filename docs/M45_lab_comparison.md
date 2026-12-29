@@ -400,7 +400,7 @@ run times:
 | Downscaled previews make every denoiser look ineffective | The noise lab now warns on downscaled previews, as the deconvolution lab already did for scale-dependent tools |
 | Cancelling during the whole-image analysis still started the tool | The job checks for a cancel after the analysis |
 | Cosmic Clarity sharpen in region 2 was rejected by the orientation check (as is 0.87, flips 0.00) | The check accepts the best orientation from a correlation of 0.6 when it beats every other orientation by 0.4; blank or unrelated output still fails |
-| Prism returned a blank image on the GPU for the whole image | Rejected as before; the tool's description recommends device *cpu* for very large images |
+| Prism returned a blank image on the GPU for the whole image | Invalid GPU output is rejected and retried on the CPU, with a warning; selecting *cpu* avoids the GPU attempt |
 
 The relaxed orientation check applies to every step, including the Background step. Siril's RBF
 result with 1000σ of added skyglow (0.57) is still rejected. Nox at stiffness 1.0 with 160σ (0.90,

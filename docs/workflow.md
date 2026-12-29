@@ -140,6 +140,11 @@ locations, or with `ASTROLAB_RCASTRO`; the right panel shows its licence state. 
 stay in the list and report why they cannot run. Other scripts found during the inventory
 (SCUNet, DeepSNR) are not offered: they need separate installs or work on stretched data.
 
+Prism can produce a blank GPU result on large images. If its GPU output fails the image-matching
+check, AstroLab retries on the CPU and reports the retry in the result warnings and log. CPU
+processing can take substantially longer; selecting CPU directly avoids the failed GPU attempt.
+An invalid CPU result is still rejected.
+
 **Cosmic Clarity and VeraLux.** Siril runs the scripts in its own Python, and AstroLab
 does the same: `pyscript` starts a small launcher from `astrolab/sirilscripts`, which imports the
 installed siril-scripts file and calls it. For Cosmic Clarity this is the command line of

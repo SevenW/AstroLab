@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .adapters import labref
-from .adapters.base import Cancelled, RunContext, RunResult, ToolError, match_orientation
+from .adapters.base import Cancelled, ImageMismatchError, RunContext, RunResult, ToolError, match_orientation
 from .metrics import lab as metrics
 
 STEPS = ("deconv", "denoise", "stars")
@@ -194,8 +194,8 @@ TOOLS: dict[str, Tool] = {t.key: t for t in (
          (Param("model", "Model", "choice", "mini", choices=("mini", "deep"),
                 tip="deep needs the licensed SyQon model."),
           Param("modulation", "Modulation", "float", 1.0, 0.0, 1.0, 0.05), _device(("gpu", "cpu"), "gpu")),
-         accel=True, script="Prism.py", about="siril-scripts SyQon/Prism.py. On an M1 Pro the GPU returned a blank "
-         "image for a 26-megapixel whole image (a 4096 px region worked); use device cpu for very large images."),
+         accel=True, script="Prism.py", about="siril-scripts SyQon/Prism.py. If GPU output does not match the "
+         "input, AstroLab retries on the CPU; this can take much longer on large images."),
     Tool("cc_denoise", "denoise", "Cosmic Clarity denoise", "pyscript",
          (Param("strength", "Luminance strength", "float", 0.5, 0.0, 1.0, 0.05, tip="--denoise-strength"),
           Param("color", "Colour strength", "float", 0.5, 0.0, 1.0, 0.05, tip="--denoise-color"),
@@ -376,7 +376,30 @@ class ToolEnv:
         commands = [cmd]
         if tool.key == "syqon_starless":
             commands.append("load starless_in")
-        res = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label, must_change=True)
+        try:
+            res = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
+                                must_change=True)
+        except ImageMismatchError as err:
+            if tool.key != "prism" or p["device"] != "gpu":
+                raise
+            if ctx.cancel.is_set():
+                raise Cancelled() from err
+            gpu_log = getattr(err, "log", "")
+            err.__traceback__ = None
+            warning = "Prism GPU output did not match the input; retried on CPU"
+            ctx.say(warning)
+            cpu_args = _script_args(tool.key, {**p, "device": "cpu"}, fwhm)
+            cpu_commands = [" ".join(head + cpu_args)]
+            try:
+                res = siril.run_lab(inp, header, cpu_commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
+                                    must_change=True)
+            except ToolError as cpu_err:
+                failure = ToolError(f"{warning}; CPU retry failed: {cpu_err}")
+                failure.log = "\n".join(filter(None, (gpu_log, warning, getattr(cpu_err, "log", ""))))
+                raise failure from cpu_err
+            res.log = "\n".join(filter(None, (gpu_log, warning, res.log)))
+            res.warnings.append(warning)
+            res.runtime_s = time.perf_counter() - t0
         name = " ".join(x for x in (os.path.basename(path), script_version(res.log)) if x)
         res.version = ", ".join(x for x in (res.version, name, script_backend(res.log)) if x)
         return res

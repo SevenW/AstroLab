@@ -24,6 +24,10 @@ class ToolError(Exception):
     pass
 
 
+class ImageMismatchError(ToolError):
+    pass
+
+
 @dataclass
 class RunContext:
     cancel: threading.Event = field(default_factory=threading.Event)
@@ -142,7 +146,7 @@ def match_orientation(inp: np.ndarray, out: np.ndarray):
     scored.sort(key=lambda s: -s[0])
     best_r, name, fn = scored[0]
     if best_r < 0.9 and not (best_r >= 0.6 and best_r - scored[1][0] >= 0.4):
-        raise ToolError(f"output does not match the input image (best correlation {best_r:.2f})")
+        raise ImageMismatchError(f"output does not match the input image (best correlation {best_r:.2f})")
 
     def fix(a):
         return np.ascontiguousarray(fn(a))

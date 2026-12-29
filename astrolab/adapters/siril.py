@@ -33,7 +33,8 @@ import numpy as np
 
 from .. import fileio
 from ..model import SUBTRACT
-from .base import Cancelled, RunContext, RunResult, TempDir, ToolError, find_executable, match_orientation, run_process
+from .base import (Cancelled, ImageMismatchError, RunContext, RunResult, TempDir, ToolError, find_executable,
+                   match_orientation, run_process)
 
 MIN_VERSION_SAMPLE = (1, 2, 0)
 MIN_VERSION_AUTO = (1, 5, 0)
@@ -570,7 +571,11 @@ class SirilAdapter:
         out, _, text = self._run_script(inp, header, script, ctx)
         if out.shape[0] == 1 and inp.shape[0] == 3:
             out = np.repeat(out, 3, axis=0)
-        out, note, _ = match_orientation(inp, out)
+        try:
+            out, note, _ = match_orientation(inp, out)
+        except ImageMismatchError as err:
+            err.log = text
+            raise
         out = out.astype(np.float32)
         if must_change and np.array_equal(out, inp.astype(np.float32)):
             err = ToolError(f"{what} left the image unchanged" + (f":\n{script_problem(text)}"

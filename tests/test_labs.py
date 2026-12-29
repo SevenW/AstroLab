@@ -11,7 +11,7 @@ import numpy as np
 
 from astrolab import labs, synth
 from astrolab.adapters import labref, rcastro, siril
-from astrolab.adapters.base import RunContext, RunResult
+from astrolab.adapters.base import ImageMismatchError, RunContext, RunResult, ToolError
 from astrolab.metrics import lab as lm
 
 
@@ -107,6 +107,69 @@ class LabMetrics(unittest.TestCase):
 
 
 class LabCommands(unittest.TestCase):
+    def test_prism_retries_mismatched_gpu_output_on_cpu(self):
+        inp = field((64, 80), stars=20)
+        expected = inp * 0.9
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        scripts = []
+
+        def run_script(image, header, script, ctx):
+            scripts.append(script)
+            if "--no-gpu" in script:
+                return expected, None, "CPU log"
+            return np.full_like(image, 0.0375), None, "GPU log"
+
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Prism.py")
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", side_effect=run_script):
+            result = env.run(labs.TOOLS["prism"], {"device": "gpu"}, inp, None, RunContext(), {})
+        np.testing.assert_array_equal(result.output, expected)
+        self.assertEqual(len(scripts), 2)
+        self.assertNotIn("--no-gpu", scripts[0])
+        self.assertIn("--no-gpu", scripts[1])
+        self.assertIn("--no-gpu", result.script)
+        self.assertIn("retried on CPU", result.warnings[0])
+        self.assertIn("GPU log", result.log)
+        self.assertIn("CPU log", result.log)
+
+    def test_prism_retry_failure_and_cpu_selection_do_not_hide_errors(self):
+        inp = field((64, 80), stars=20)
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Prism.py")
+        blank = np.full_like(inp, 0.0375)
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", side_effect=[
+                    (blank, None, "GPU log"), (blank, None, "CPU log")]) as run:
+            with self.assertRaisesRegex(ToolError, "CPU retry failed") as raised:
+                env.run(labs.TOOLS["prism"], {"device": "gpu"}, inp, None, RunContext(), {})
+            self.assertEqual(run.call_count, 2)
+            self.assertIn("GPU log", raised.exception.log)
+            self.assertIn("CPU log", raised.exception.log)
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", return_value=(blank, None, "CPU log")) as run:
+            with self.assertRaises(ImageMismatchError):
+                env.run(labs.TOOLS["prism"], {"device": "cpu"}, inp, None, RunContext(), {})
+            self.assertEqual(run.call_count, 1)
+
+    def test_prism_does_not_retry_other_errors_or_other_tools(self):
+        inp = field((64, 80), stars=20)
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: name)
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", side_effect=ToolError("script failed")) as run:
+            with self.assertRaisesRegex(ToolError, "script failed"):
+                env.run(labs.TOOLS["prism"], {"device": "gpu"}, inp, None, RunContext(), {})
+            self.assertEqual(run.call_count, 1)
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script",
+                             return_value=(np.zeros_like(inp), None, "GPU log")) as run:
+            with self.assertRaises(ImageMismatchError):
+                env.run(labs.TOOLS["graxpert_denoise"], {"device": "gpu"}, inp, None, RunContext(), {})
+            self.assertEqual(run.call_count, 1)
+
     def test_star_tools_use_documented_commands_and_saved_starless_output(self):
         seen = []
 
