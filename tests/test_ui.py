@@ -434,6 +434,20 @@ class WorkflowUi(unittest.TestCase):
         self.img[:, :7, :] = 0                       # stacking borders
         self.img[:, :, -5:] = 0
 
+    def test_colour_filter_combos_use_siril_filter_lists(self):
+        s = UiSession()
+        w = MainWindow(s)
+        page = w.pages["color"]
+        page.combos["rfilter"].setEditText("Custom red")
+        page._fill_lists({"redfilter": ["Siril red"], "greenfilter": ["Siril green"],
+                          "bluefilter": ["Siril blue"]})
+        for field, expected in (("rfilter", "Siril red"), ("gfilter", "Siril green"),
+                                ("bfilter", "Siril blue")):
+            self.assertEqual(page.combos[field].itemText(1), expected)
+        self.assertEqual(page.combos["rfilter"].currentText(), "Custom red")
+        w.close()
+        s.pool.shutdown(wait=True)
+
     def test_steps_from_auto_crop_to_export(self):
         from astrolab.adapters.base import RunResult
         from astrolab.adapters.siril import SpccSpec

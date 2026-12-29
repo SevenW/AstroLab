@@ -262,6 +262,7 @@ class CropPage(StepPage):
 
 # --------------------------------------------------------------- colour
 SPCC_FIELDS = ("monosensor", "rfilter", "gfilter", "bfilter", "oscsensor", "oscfilter", "osclpf", "whiteref")
+SPCC_LIST_NAMES = {"rfilter": "redfilter", "gfilter": "greenfilter", "bfilter": "bluefilter"}
 PLATESOLVE_LABELS = {"auto": "If the image has no solution", "always": "Always (re-solve)",
                      "never": "Never (use the existing solution)"}
 CATALOGS = (("", "Siril default"), ("localgaia", "Local Gaia DR3"), ("gaia", "Online Gaia DR3"))
@@ -439,7 +440,7 @@ class ColourPage(StepPage):
             combo.blockSignals(True)
             combo.clear()
             combo.addItem("")
-            combo.addItems(lists.get(name, []))
+            combo.addItems(lists.get(SPCC_LIST_NAMES.get(name, name), []))
             combo.setEditText(current)
             combo.blockSignals(False)
 
