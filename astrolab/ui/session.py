@@ -355,7 +355,7 @@ class UiSession(QObject):
             lab.set_input(data, inp.header if inp is not None else None)
         return inp
 
-    def apply_lab(self, key: str, c) -> bool:
+    def apply_lab(self, key: str, c, *, force: bool = False) -> bool:
         """Run lab candidate ``c`` on the full input of ``key`` and store the result."""
         from .. import __version__
         from ..adapters.base import RunContext
@@ -374,7 +374,7 @@ class UiSession(QObject):
         self.labChanged.emit(key, "apply", c.uid)
 
         def job():
-            return lab.apply(c, ctx)
+            return lab.apply(c, ctx, force=force)
 
         def done(result):
             self.lab_apply.pop(key, None)

@@ -180,8 +180,8 @@ the metrics and the log show the backend the script reported, for example
   of the noise, so denoisers look ineffective. The page warns about downscaled previews in both
   labs.
 * **Cache**: results are cached (up to 1.5 GB, least recently used first) by input, preview,
-  tool and parameters; the device is not part of the key. Changing a parameter back, or
-  returning to an earlier region, shows the stored result without running again.
+  tool and parameters, including the device. Changing a parameter back, or returning to an earlier
+  region, shows the stored result without running again. **Run selected** explicitly reruns the preview.
 * **Run queue**: jobs that can use a GPU (BlurXTerminator, NoiseXTerminator, GraXpert, Prism,
   Cosmic Clarity, unless their device is *cpu*) share a GPU lane, the others a CPU lane. Each lane has a
   concurrency limit (defaults: GPU 1, CPU 2). **Run selected** / **Run all ticked** queue jobs;
@@ -189,6 +189,7 @@ the metrics and the log show the backend the script reported, for example
   process is terminated).
 * **Use selected on the full image** runs the chosen candidate on the whole input (reusing the
   preview result when the preview already was the whole image) and makes it the step's result.
+  Select **Reprocess full image (ignore cache)** to run it again instead of reusing a cached result.
   Tools that take a PSF size get the star FWHM of a full-resolution region: the preview's region,
   or the default centre region after a downscaled or whole-image preview. This applies to AstroLab
   Richardson-Lucy, Siril's *gaussian* PSF and GraXpert's PSF size. The candidate's label (tool plus
@@ -296,8 +297,8 @@ comes from the file's row order, and AstroLab passes standard bottom-up FITS to 
 Imported starless layers must likewise have the correct file orientation and dimensions.
 Tool failures, missing outputs and unchanged Siril script results still report errors. The F2
 stars layer is derived from the input minus this loaded starless image, not a separate starmask file.
-SyQon Starless output with no positive pixels is rejected as all-black. A GPU run is retried
-once on CPU, with both logs retained and a warning; an all-black CPU result still fails.
+SyQon Starless output with no positive pixels or a reported out-of-memory error is rejected. A GPU
+run is retried once on CPU, with both logs retained and a warning; an invalid CPU result still fails.
 
 Use a full-resolution region for comparisons: downscaling alters small stars and their artefacts.
 Unavailable tools and model/licence errors are shown rather than replaced with another algorithm.

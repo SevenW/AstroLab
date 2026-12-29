@@ -241,6 +241,48 @@ class LabCommands(unittest.TestCase):
                 env.run(labs.TOOLS["syqon_starless"], {"device": "cpu"}, inp, None, RunContext(), {})
             self.assertEqual(run.call_count, 1)
 
+    def test_syqon_retries_reported_memory_failure_even_with_positive_output(self):
+        inp = field((64, 80), stars=20)
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Starless.py")
+        bad = np.zeros_like(inp)
+        bad[0, 0, 0] = 0.001
+        expected = inp * 0.75
+        oom_log = "log: RuntimeError: CUDA out of memory. Tried to allocate 2 GiB"
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", side_effect=[
+                    (bad, None, oom_log), (expected, None, "CPU log")]) as run:
+            result = env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
+        np.testing.assert_array_equal(result.output, expected)
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("out of memory", result.warnings[0])
+        self.assertIn(oom_log, result.log)
+        self.assertIn("CPU log", result.log)
+
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", side_effect=[
+                    (bad, None, oom_log), (bad, None, "log: MemoryError")]):
+            with self.assertRaisesRegex(ToolError, "CPU retry failed.*out of memory") as raised:
+                env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
+            self.assertIn(oom_log, raised.exception.log)
+            self.assertIn("MemoryError", raised.exception.log)
+
+        error = ToolError("Siril failed")
+        error.log = oom_log
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script", side_effect=[error, (expected, None, "CPU log")]):
+            result = env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
+        self.assertIn("out of memory", result.warnings[0])
+
+        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                patch.object(adapter, "_run_script",
+                             return_value=(bad, None, "log: Failed to allocate memory")) as run:
+            with self.assertRaisesRegex(ToolError, "out of memory") as raised:
+                env.run(labs.TOOLS["syqon_starless"], {"device": "cpu"}, inp, None, RunContext(), {})
+            self.assertIn("Failed to allocate memory", raised.exception.log)
+            self.assertEqual(run.call_count, 1)
+
     def test_syqon_does_not_retry_valid_dim_results_errors_or_cancellation(self):
         inp = field((64, 80), stars=20)
         adapter = siril.SirilAdapter("siril-cli")
@@ -594,6 +636,45 @@ class LabEngine(unittest.TestCase):
         self.assertEqual(c.output.shape[1:], (150, 200))
         lab.set_preview(labs.Preview("roi", 512))               # back to the first preview: cached again
         self.assertTrue(c.ok and c.cached)
+
+    def test_device_change_and_explicit_rerun_do_not_reuse_cache(self):
+        lab = self.lab
+        lab.set_preview(labs.Preview("full"))
+        c = lab.add("prism", {"device": "gpu"})
+        self.assertTrue(lab.run(c))
+        self.assertTrue(self.queue.wait_idle(30))
+        self.assertTrue(c.ok, c.error)
+        self.assertEqual(len(self.env.calls), 1)
+        lab.set_params(c, {"device": "cpu"})
+        self.assertEqual(c.status, "pending")
+        self.assertTrue(lab.run(c))
+        self.assertTrue(self.queue.wait_idle(30))
+        self.assertTrue(c.ok, c.error)
+        self.assertEqual(len(self.env.calls), 2)
+        self.assertTrue(lab.run(c, force=True))
+        self.assertTrue(self.queue.wait_idle(30))
+        self.assertTrue(c.ok, c.error)
+        self.assertEqual(len(self.env.calls), 3)
+        lab.apply(c, RunContext(), force=True)
+        self.assertEqual(len(self.env.calls), 4)
+        lab.apply(c, RunContext())
+        self.assertEqual(len(self.env.calls), 5)
+
+    def test_failed_forced_rerun_does_not_restore_stale_cache(self):
+        lab = self.lab
+        c = lab.add("prism")
+        self.assertTrue(lab.run(c))
+        self.assertTrue(self.queue.wait_idle(30))
+        self.assertTrue(c.ok, c.error)
+        with patch.object(self.env, "run", side_effect=ToolError("out of memory")):
+            self.assertTrue(lab.run(c, force=True))
+            self.assertTrue(self.queue.wait_idle(30))
+        self.assertEqual(c.status, "failed")
+        self.assertIn("out of memory", c.error)
+        self.assertTrue(lab.run(c))
+        self.assertTrue(self.queue.wait_idle(30))
+        self.assertTrue(c.ok, c.error)
+        self.assertEqual(len(self.env.calls), 2)
 
     def test_gpu_lane_limit_and_cancel(self):
         lab = self.lab

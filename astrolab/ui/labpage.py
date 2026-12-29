@@ -648,6 +648,7 @@ class LabPage(ExternalPage):
 
         row = QHBoxLayout()
         self.run_button = QPushButton("Run selected")
+        self.run_button.setToolTip("Run the selected preview again, even if a cached result exists.")
         self.run_button.clicked.connect(self.run_selected)
         self.run_all_button = primary("Run all ticked")
         self.run_all_button.clicked.connect(self.run_all)
@@ -673,6 +674,9 @@ class LabPage(ExternalPage):
         row.addWidget(self.apply_button, 1)
         row.addWidget(self.cancel_apply_button)
         lay.addLayout(row)
+        self.force_apply = QCheckBox("Reprocess full image (ignore cache)")
+        self.force_apply.setToolTip("Run the tool again instead of reusing a full-image preview result.")
+        lay.addWidget(self.force_apply)
 
         self.export_button = QPushButton("Export input ...")
         self.export_button.clicked.connect(self.export_input)
@@ -1079,7 +1083,7 @@ class LabPage(ExternalPage):
         c = self._selected()
         if c is None:
             return
-        if not self.lab.run(c) and c.status == "unavailable":
+        if not self.lab.run(c, force=True) and c.status == "unavailable":
             self.session.message.emit(f"{c.label}: {c.error}")
         self.refresh()
 
@@ -1101,7 +1105,7 @@ class LabPage(ExternalPage):
         c = self._selected()
         if c is None:
             return
-        if self.session.apply_lab(self.key, c):
+        if self.session.apply_lab(self.key, c, force=self.force_apply.isChecked()):
             self._timer.start()
         self.refresh()
 
@@ -1130,7 +1134,8 @@ class LabPage(ExternalPage):
         self.run_all_button.setEnabled(have)
         self.cancel_button.setEnabled(c is not None and c.busy)
         self.cancel_all_button.setEnabled(any(x.busy for x in self.lab.candidates))
-        self.apply_button.setEnabled(have and ok and not applying)
+        self.apply_button.setEnabled(have and ok and not c.busy and not applying)
+        self.force_apply.setEnabled(have and not applying)
         self.cancel_apply_button.setEnabled(applying)
         self.dup_button.setEnabled(c is not None)
         self.remove_button.setEnabled(c is not None)

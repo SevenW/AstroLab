@@ -700,7 +700,7 @@ class WorkflowUi(unittest.TestCase):
                 self.assertEqual(viewer.active, 2)
                 with patch.object(s, "apply_lab", return_value=False) as apply:
                     page.apply_selected()
-                apply.assert_called_once_with(key, second)
+                apply.assert_called_once_with(key, second, force=False)
                 assignments = list(viewer.slots)
                 page._select(hidden.uid)
                 self.assertIs(page._selected(), hidden)
@@ -789,8 +789,12 @@ class WorkflowUi(unittest.TestCase):
             self.assertIs(stage.starless, first.output)
             self.assertEqual(stage.meta["stars"]["tool"], "starnet")
             self.assertEqual(dispatch.call_count, 3)        # the whole-image preview is reused
+            page.force_apply.setChecked(True)
+            page.apply_selected()
+            self.assertTrue(pump(self.app, lambda: s._jobs == 0 and not s.lab_apply))
+            self.assertEqual(dispatch.call_count, 4)
             self.assertIs(s.pipeline.final().data, inp.data)
-            self.assertIs(s.pipeline.final().starless, first.output)
+            np.testing.assert_array_equal(s.pipeline.final().starless, first.output)
             exported = []
             s.export_final(os.path.join(self.tmp, "star-output"), on_done=exported.append)
             self.assertTrue(pump(self.app, lambda: exported and s._jobs == 0))
@@ -805,6 +809,41 @@ class WorkflowUi(unittest.TestCase):
         self.addCleanup(w2.close)
         self.assertEqual(w2.pages["stars"].viewer.mode, "stars")
         self.assertEqual(w2.pages["stars"].viewer.count, 4)
+
+    def test_star_full_image_failure_can_be_reprocessed(self):
+        from astrolab.adapters.base import RunResult
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        self.addCleanup(s.pool.shutdown, wait=True)
+        self.addCleanup(w.close)
+        s.open_array(self.img)
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+        s.skip_step("bge")
+        w.goto("stars")
+        page = w.pages["stars"]
+        candidate = page.lab.candidates[2]
+        messages = []
+        s.message.connect(messages.append)
+
+        def run(tool, params, data, header, ctx, info):
+            return RunResult(data * 0.9)
+
+        with patch.object(s.lab_env, "status", return_value=(True, "test tool")), \
+                patch.object(s.lab_env, "run", side_effect=run) as dispatch:
+            page._select(candidate.uid)
+            page.run_selected()
+            self.assertTrue(pump(self.app, lambda: candidate.ok and s.lab_queue.wait_idle(0.01)))
+            page.force_apply.setChecked(True)
+            dispatch.side_effect = ToolError("SyQon Starless ran out of memory")
+            page.apply_selected()
+            self.assertTrue(pump(self.app, lambda: s._jobs == 0 and not s.lab_apply))
+            self.assertIsNone(s.pipeline.output("stars"))
+            self.assertTrue(any("out of memory" in msg for msg in messages))
+            dispatch.side_effect = run
+            page.apply_selected()
+            self.assertTrue(pump(self.app, lambda: s.pipeline.output("stars") is not None and s._jobs == 0))
+            self.assertEqual(dispatch.call_count, 3)
 
     def test_star_lab_displays_imported_starless_and_signed_stars(self):
         s = UiSession()

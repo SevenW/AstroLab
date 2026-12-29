@@ -32,6 +32,17 @@ LANES = ("gpu", "cpu")
 DEFAULT_LIMITS = {"gpu": 1, "cpu": 2}
 
 
+def _memory_error(text: str) -> str:
+    for line in text.splitlines():
+        if re.search(r"out[\s_-]+of[\s_-]+memory|MemoryError|bad_alloc|"
+                     r"(?:failed|unable|cannot) to allocate.*memory|"
+                     r"(?:not enough|insufficient) (?:gpu |system |device )?memory|"
+                     r"memory allocation failed|CUBLAS_STATUS_ALLOC_FAILED",
+                     line, re.IGNORECASE):
+            return line.removeprefix("log: ").strip()
+    return ""
+
+
 # ----------------------------------------------------------------------------------- tools
 @dataclass(frozen=True)
 class Param:
@@ -378,8 +389,22 @@ class ToolEnv:
             commands.append("load starless_in")
 
         def run_commands(commands):
-            result = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
-                                   must_change=True, starless=tool.step == "stars")
+            try:
+                result = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
+                                       must_change=True, starless=tool.step == "stars")
+            except ToolError as err:
+                log = getattr(err, "log", "")
+                problem = _memory_error(f"{err}\n{log}") if tool.key == "syqon_starless" else ""
+                if not problem:
+                    raise
+                failure = ImageMismatchError(f"SyQon Starless ran out of memory: {problem}")
+                failure.log = log
+                raise failure from err
+            problem = _memory_error(result.log) if tool.key == "syqon_starless" else ""
+            if problem:
+                err = ImageMismatchError(f"SyQon Starless ran out of memory: {problem}")
+                err.log = result.log
+                raise err
             if tool.key == "syqon_starless" and np.max(result.output) <= 0:
                 err = ImageMismatchError("SyQon Starless produced an all-black (non-positive) image")
                 err.log = result.log
@@ -396,7 +421,7 @@ class ToolEnv:
             gpu_log = getattr(err, "log", "")
             err.__traceback__ = None
             warning = ("Prism GPU output did not match the input; retried on CPU" if tool.key == "prism"
-                       else "SyQon Starless GPU output was all-black; retried on CPU")
+                       else f"{err}; retried on CPU")
             ctx.say(warning)
             cpu_args = _script_args(tool.key, {**p, "device": "cpu"}, fwhm)
             cpu_commands = [" ".join(head + cpu_args)]
@@ -611,7 +636,7 @@ class Preview:
 
 # ----------------------------------------------------------------------------------- cache
 def _freeze(params: dict) -> tuple:
-    return tuple(sorted((k, v) for k, v in params.items() if k != "device"))
+    return tuple(sorted(params.items()))
 
 
 @dataclass
@@ -651,6 +676,12 @@ class ResultCache:
             while self._bytes > self.max_bytes and len(self._d) > 1:
                 _, x = self._d.popitem(last=False)
                 self._bytes -= x.output.nbytes
+
+    def discard(self, key):
+        with self._lock:
+            old = self._d.pop(key, None)
+            if old is not None:
+                self._bytes -= old.output.nbytes
 
     def clear(self):
         with self._lock:
@@ -957,7 +988,7 @@ class Lab:
         return True
 
     # ------------------------------------------------------------------ running
-    def run(self, c: LabCandidate) -> bool:
+    def run(self, c: LabCandidate, *, force: bool = False) -> bool:
         if self.data is None or c.busy:
             return False
         ok, msg = self.status(c)
@@ -965,7 +996,9 @@ class Lab:
             c.status, c.error = "unavailable", msg
             self._emit("candidate", c.uid)
             return False
-        if self._from_cache(c):
+        if force:
+            self.cache.discard(self._cache_key(c, self.preview.key(self.data.shape)))
+        elif self._from_cache(c):
             self._emit("candidate", c.uid)
             return True
         tool = TOOLS[c.tool]
@@ -1059,7 +1092,7 @@ class Lab:
                 c.job = None
         self._emit("candidate", c.uid)
 
-    def apply(self, c: LabCandidate, ctx: RunContext) -> tuple[np.ndarray, RunResult]:
+    def apply(self, c: LabCandidate, ctx: RunContext, *, force: bool = False) -> tuple[np.ndarray, RunResult]:
         """Run ``c`` on the full input (synchronously; call from a worker).  Returns the output and
         the tool's result; a full-image preview result is reused."""
         if self.data is None:
@@ -1071,7 +1104,11 @@ class Lab:
         if ((pv.mode == "downscale" and pv.factor(data.shape) == 1)
                 or (pv.mode == "roi" and pv.box(data.shape) == (0, 0) + data.shape[:0:-1])):
             keys.append(self.preview.key(data.shape))          # the preview already covers the whole image
-        hit = next((h for h in map(self.cache.get, (self._cache_key(c, k) for k in keys)) if h is not None), None)
+        cache_keys = [self._cache_key(c, k) for k in keys]
+        if force:
+            for key in cache_keys:
+                self.cache.discard(key)
+        hit = None if force else next((h for h in map(self.cache.get, cache_keys) if h is not None), None)
         if hit is not None and hit.output.shape == data.shape:
             return hit.output, RunResult(hit.output, runtime_s=hit.runtime, warnings=list(hit.warnings),
                                          log=hit.log, script=hit.script, version=hit.engine)
