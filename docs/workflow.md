@@ -278,7 +278,9 @@ For deconvolution the mean difference was 1.9e-6 and the maximum 5.8e-3, at a fe
 The Stars page uses the same candidates, cached preview queue, GPU/CPU limits and linked viewport
 selection as the other comparison labs. **B** toggles the original, **F** focuses the selected
 viewport and restores the chosen layout, **F1** shows starless images, and **F2** shows the signed
-stars layer (`input - starless`). The common input stretch is used for both views; negative differences
+stars layer (`input - starless`). Both views share the input's stretch strength, but F2 stars layers
+use a zero black point so faint star wings and colour halos are not clipped by the input sky level.
+The input and F1 starless views keep their usual stretch. Negative differences
 are retained in the arrays and metrics, although the display renders values below black as black.
 Check the F2 view for nebula structure accidentally removed with the stars.
 

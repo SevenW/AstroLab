@@ -74,7 +74,8 @@ class LabViewer(QWidget):
     """1-4 synchronised panes showing slots A-D; with one pane, keys 1-4 / Space switch the slot.
 
     All images are stretched with one stretch derived from the preview input, so differences in
-    brightness, noise and sharpness stay visible."""
+    brightness, noise and sharpness stay visible. F2 stars layers use the same stretch strength
+    with a zero black point to preserve faint star wings."""
     hovered = Signal(float, float)
     picked = Signal(float, float)
     activeChanged = Signal(object)          # key shown in the active slot
@@ -342,7 +343,7 @@ class LabViewer(QWidget):
         for key in self.items:
             _, arr = self._image(key)
             if arr is not None:
-                self._source(arr)
+                self._source(arr, stars=self.star_removal and self.mode == "stars" and key != INPUT)
 
     def _image(self, key):
         label, arr = self.items[key]
@@ -397,7 +398,7 @@ class LabViewer(QWidget):
             self.state.set(True)
 
     # ------------------------------------------------------------ rendering
-    def _source(self, arr):
+    def _source(self, arr, *, stars=False):
         hit = self._cache.get(id(arr))
         if hit is not None and hit[0] is arr:
             return hit[1]
@@ -409,7 +410,8 @@ class LabViewer(QWidget):
 
         def build():
             s = stretch or display.make_stretch(ref)
-            return s, display.build_source_linear(arr, s)
+            curve = display.Stretch(0.0, s.mid, s.white) if stars else s
+            return s, display.build_source_linear(arr, curve)
         self.session.submit(build, on_done=lambda r: self._built(gen, k, arr, r),
                             on_error=lambda e: self._failed(gen, k, e), track=False)
         return None
@@ -455,7 +457,8 @@ class LabViewer(QWidget):
                 continue
             label, arr = self._image(key)
             self.labels[pane] = f"{SLOTS[slot]}: {label}"
-            self.sources[pane] = self._source(arr) if arr is not None else None
+            self.sources[pane] = (self._source(arr, stars=self.star_removal and self.mode == "stars"
+                                             and key != INPUT) if arr is not None else None)
             self.placeholders[pane] = ("Rendering ..." if arr is not None else
                                        "Open an image (Ctrl+O)" if self._ref is None else
                                        "Candidate has not finished yet")

@@ -835,6 +835,43 @@ class WorkflowUi(unittest.TestCase):
         self.assertIs(s.pipeline.output("stars").data, inp.data)
         np.testing.assert_allclose(s.pipeline.output("stars").starless, imported)
 
+    def test_f2_stretch_preserves_coloured_wings_without_changing_other_views(self):
+        from astrolab.ui.labpage import LabViewer
+        s = UiSession()
+        self.addCleanup(s.pool.shutdown, wait=True)
+        viewer = LabViewer(s, star_removal=True)
+        self.addCleanup(viewer.close)
+        inp = synth.make_field((192, 256), stars=0, gradient_amp=0,
+                               nebula_amp=0.001, noise=0.001).image
+        wings = synth.gaussian_blob((192, 256), 128, 96, 4, 4)
+        stars = np.array([0.015, 0.006, 0.002], np.float32)[:, None, None] * wings
+        starless, weaker = inp - stars, inp - stars * 0.5
+        original = inp.copy()
+        viewer.set_content([("input", "Input", inp), ("one", "One", starless),
+                            ("two", "Two", weaker)], ["one", "two"], inp)
+        viewer.set_count(3)
+        self.assertTrue(pump(self.app, lambda: all(src is not None for src in viewer.sources[:3])))
+        input_source, starless_source = viewer.sources[:2]
+        curve = display.make_stretch(inp)
+        np.testing.assert_array_equal(input_source.levels[0], display.render_image(inp, curve))
+        np.testing.assert_array_equal(starless_source.levels[0], display.render_image(starless, curve))
+        viewer.set_mode("stars")
+        self.assertTrue(pump(self.app, lambda: all(src is not None for src in viewer.sources[:3])))
+        halo = viewer.sources[1].levels[0][96, 133].astype(int)
+        self.assertGreater(halo[0], 30)
+        self.assertGreater(halo[0] - halo[1], 10)
+        self.assertGreater(halo[1] - halo[2], 10)
+        self.assertGreater(halo[0], int(viewer.sources[2].levels[0][96, 133, 0]))
+        np.testing.assert_array_equal(display.render_image(stars, curve)[96, 133], [0, 0, 0])
+        self.assertIs(viewer.sources[0], input_source)
+        self.assertAlmostEqual(viewer._stretch.black, curve.black)
+        viewer.set_show_original(True)
+        self.assertIs(viewer.sources[1], input_source)
+        viewer.set_mode("starless")
+        self.assertIs(viewer.sources[1], starless_source)
+        np.testing.assert_array_equal(inp, original)
+        np.testing.assert_array_equal(viewer._image("one")[1], starless)
+
     def test_import_starless_accepts_low_correlation_in_file_orientation(self):
         s = UiSession()
         self.addCleanup(s.pool.shutdown, wait=True)
