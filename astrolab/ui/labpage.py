@@ -60,7 +60,7 @@ class LabPane(StagePane):
     def paintEvent(self, ev):
         super().paintEvent(ev)
         v = self.viewer
-        if v.count > 1 and not v.picking and self.index == v.active:
+        if not v.single and v.selection_active and not v.picking and self.index == v.active:
             p = QPainter(self)
             p.setPen(QPen(QColor(style.SELECT), 2))
             p.setBrush(Qt.BrushStyle.NoBrush)
@@ -76,6 +76,7 @@ class LabViewer(QWidget):
     hovered = Signal(float, float)
     picked = Signal(float, float)
     activeChanged = Signal(object)          # key shown in the active slot
+    controlsChanged = Signal()
 
     def __init__(self, session, parent=None):
         super().__init__(parent)
@@ -91,7 +92,10 @@ class LabViewer(QWidget):
         self.slots: list = [INPUT, None, None, None]
         self.manual = [False] * 4
         self.count = 2
+        self.focus = False
+        self.show_original = False
         self.active = 0
+        self.selection_active = True
         self.previous = 1
         self.picking = False
         self.overview = None                # full input while choosing the region
@@ -102,8 +106,9 @@ class LabViewer(QWidget):
         self._pending: set = set()
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
-        top = QHBoxLayout()
-        top.setContentsMargins(4, 2, 4, 2)
+        self.controls = QWidget()
+        top = QHBoxLayout(self.controls)
+        top.setContentsMargins(0, 0, 0, 0)
         top.addWidget(QLabel("Views"))
         self.layout_group = QButtonGroup(self)
         for n in (1, 2, 3, 4):
@@ -115,8 +120,20 @@ class LabViewer(QWidget):
             self.layout_group.addButton(b, n)
             top.addWidget(b)
         self.layout_group.idClicked.connect(self.set_count)
-        top.addSpacing(12)
+        self.original_button = QToolButton()
+        self.original_button.setText("B")
+        self.original_button.setToolTip("Toggle original / processed (B)")
+        self.original_button.setCheckable(True)
+        self.original_button.clicked.connect(self.set_show_original)
+        top.addWidget(self.original_button)
+        self.focus_button = QToolButton()
+        self.focus_button.setText("F")
+        self.focus_button.setToolTip("Focus active viewport / restore layout (F)")
+        self.focus_button.setCheckable(True)
+        self.focus_button.clicked.connect(self.set_focus)
+        top.addWidget(self.focus_button)
         self.slot_buttons, self.slot_combos = [], []
+        self.tiles = []
         self.slot_group = QButtonGroup(self)
         self.slot_group.setExclusive(True)
         for i, letter in enumerate(SLOTS):
@@ -129,21 +146,28 @@ class LabViewer(QWidget):
             c.setMinimumContentsLength(14)
             c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             c.activated.connect(lambda _=0, i=i: self._combo_chosen(i))
-            top.addWidget(b)
-            top.addWidget(c, 1)
             self.slot_buttons.append(b)
             self.slot_combos.append(c)
-        self.slot_group.idClicked.connect(self.set_active)
+        self.slot_group.idClicked.connect(lambda i: self.set_active(self.active if self.single else i))
         self.grid = QGridLayout()
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(4)
         self.panes = [LabPane(self, i) for i in range(4)]
-        for pane in self.panes:
+        for i, pane in enumerate(self.panes):
             pane.hovered.connect(self.hovered)
+            tile = QWidget(self)
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(0, 0, 0, 0)
+            tl.setSpacing(2)
+            header = QHBoxLayout()
+            header.addWidget(self.slot_buttons[i])
+            header.addWidget(self.slot_combos[i], 1)
+            tl.addLayout(header)
+            tl.addWidget(pane, 1)
+            self.tiles.append(tile)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(2)
-        lay.addLayout(top)
         lay.addLayout(self.grid, 1)
         for i in range(4):
             sc = QShortcut(QKeySequence(str(i + 1)), self)
@@ -157,62 +181,104 @@ class LabViewer(QWidget):
     # ------------------------------------------------------------ layout and slots
     def set_count(self, n: int):
         self.count = max(1, min(4, int(n)))
+        self.focus = False
+        if self.count > 1 and self.active >= self.count:
+            self.active = 0
         self._place()
+        self._update()
+        self.controlsChanged.emit()
+
+    @property
+    def single(self):
+        return self.focus or self.count == 1
+
+    def set_focus(self, on: bool):
+        self.focus = bool(on) and self.selection_active
+        if not self.focus and self.count > 1 and self.active >= self.count:
+            self.active = 0
+        self._place()
+        self._update()
+        self.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.controlsChanged.emit()
+
+    def set_show_original(self, on: bool):
+        self.show_original = bool(on)
+        self.original_button.setChecked(self.show_original)
         self._update()
 
     def _place(self):
-        for pane in self.panes:
-            self.grid.removeWidget(pane)
-            pane.hide()
-        n = 1 if self.picking else self.count
+        for tile in self.tiles:
+            self.grid.removeWidget(tile)
+            tile.hide()
+        n = 1 if self.picking or self.single else self.count
         pos = {1: [(0, 0)], 2: [(0, 0), (0, 1)], 3: [(0, 0), (0, 1), (1, 0)], 4: [(0, 0), (0, 1), (1, 0), (1, 1)]}[n]
-        for pane, (r, c) in zip(self.panes, pos):
-            self.grid.addWidget(pane, r, c)
-            pane.show()
+        for tile, (r, c) in zip(self.tiles, pos):
+            self.grid.addWidget(tile, r, c)
+            tile.show()
         self.layout_group.button(self.count).setChecked(True)
+        self.focus_button.setChecked(self.focus)
         for i, (b, c) in enumerate(zip(self.slot_buttons, self.slot_combos)):
-            used = self.count == 1 or i < self.count
+            used = self.single or i < self.count
             b.setEnabled(used and not self.picking)
             c.setEnabled(used and not self.picking)
         self.slot_buttons[self.active].setChecked(True)
+        self.original_button.setEnabled(not self.picking)
+        self.focus_button.setEnabled(not self.picking)
 
     def set_active(self, i: int):
-        if not 0 <= i < 4:
+        if not 0 <= i < 4 or (not self.single and i >= self.count) or self.picking:
             return
         if i != self.active:
             self.previous, self.active = self.active, i
+        self.selection_active = True
         self.slot_buttons[i].setChecked(True)
         self._update()
         self.activeChanged.emit(self.slots[i])
+        self.controlsChanged.emit()
+
+    def select_candidate(self, key):
+        visible = [self.active] if self.single else list(range(self.count))
+        if self.single and key in self.slots:
+            visible = list(range(4))
+        index = next((i for i in visible if key is not None and self.slots[i] == key), None)
+        if index is None:
+            self.selection_active = False
+            if self.focus:
+                self.set_focus(False)
+            self._update()
+        elif not self.selection_active or index != self.active:
+            self.set_active(index)
 
     def flip(self):
         self.set_active(self.previous)
 
     def pane_clicked(self, index: int):
-        if self.count > 1:
-            self.set_active(index)
+        self.set_active(self.active if self.single else index)
 
     def _combo_chosen(self, i: int):
+        slot = self.active if self.single else i
         key = self.slot_combos[i].currentData()
-        self.slots[i] = key
-        self.manual[i] = True
-        if self.count == 1 or i == self.active:
-            self.set_active(i)
-        else:
-            self._update()
+        self.show_original = False
+        self.original_button.setChecked(False)
+        self.slots[slot] = key
+        self.manual[slot] = True
+        self.set_active(slot)
 
     def show_key(self, key):
         """Put ``key`` in the active slot (or activate the slot that already shows it)."""
-        if key in self.slots and (self.count == 1 or self.slots.index(key) < self.count):
-            self.set_active(self.slots.index(key))
+        self.show_original = False
+        self.original_button.setChecked(False)
+        if key in self.slots and (self.single or self.slots.index(key) < self.count):
+            slot = self.slots.index(key)
+            self.manual[slot] = True
+            self.set_active(slot)
             return
         self.slots[self.active] = key
         self.manual[self.active] = True
-        self._fill_combos()
-        self._update()
+        self.set_active(self.active)
 
     def set_content(self, items: list, auto: list, ref):
-        """``items``: (key, label, array) for the input and every finished candidate; ``auto``:
+        """``items``: (key, label, array or None) for the input and every candidate; ``auto``:
         keys that fill slots the user has not set; ``ref``: preview input (stretch reference)."""
         if ref is not self._ref:
             self._ref = ref
@@ -234,6 +300,9 @@ class LabViewer(QWidget):
                 self.slots[i] = queue.pop(0) if queue else None
         self._fill_combos()
         self._update()
+        for _, arr in self.items.values():
+            if arr is not None:
+                self._source(arr)
 
     def _fill_combos(self):
         for i, c in enumerate(self.slot_combos):
@@ -242,10 +311,19 @@ class LabViewer(QWidget):
             c.addItem("(empty)", None)
             for k in self.order:
                 c.addItem(self.items[k][0], k)
-            idx = c.findData(self.slots[i]) if self.slots[i] is not None else 0
+            slot = self.active if self.single and i == 0 else i
+            idx = c.findData(INPUT if self.show_original or self.picking else self.slots[slot])
+            self.slot_buttons[i].setText(SLOTS[slot])
+            self.slot_buttons[i].setToolTip(f"Show slot {SLOTS[slot]} (key {slot + 1})")
             c.setCurrentIndex(max(0, idx))
             c.setToolTip(c.currentText())
             c.blockSignals(False)
+        self.slot_group.setExclusive(False)
+        for b in self.slot_buttons:
+            b.setChecked(False)
+        if self.selection_active:
+            self.slot_buttons[0 if self.single else self.active].setChecked(True)
+        self.slot_group.setExclusive(True)
 
     def set_picking(self, on: bool, overview=None, box=None):
         self.picking = bool(on)
@@ -305,6 +383,7 @@ class LabViewer(QWidget):
             self.update_all()
 
     def _update(self):
+        self._fill_combos()
         if self.picking:
             arr = self.overview
             self.labels = ["Click to centre the preview region; drag to pan, wheel to zoom", "", "", ""]
@@ -314,8 +393,8 @@ class LabViewer(QWidget):
             self.update_all()
             return
         for pane in range(4):
-            slot = pane if self.count > 1 else self.active
-            key = self.slots[slot]
+            slot = self.active if self.single else pane
+            key = INPUT if self.show_original else self.slots[slot]
             if key is None or key not in self.items:
                 self.labels[pane], self.sources[pane] = "", None
                 self.placeholders[pane] = (f"Slot {SLOTS[slot]} is empty: choose a result above"
@@ -323,8 +402,10 @@ class LabViewer(QWidget):
                 continue
             label, arr = self.items[key]
             self.labels[pane] = f"{SLOTS[slot]}: {label}"
-            self.sources[pane] = self._source(arr)
-            self.placeholders[pane] = "Rendering ..."
+            self.sources[pane] = self._source(arr) if arr is not None else None
+            self.placeholders[pane] = ("Rendering ..." if arr is not None else
+                                       "Open an image (Ctrl+O)" if self._ref is None else
+                                       "Candidate has not finished yet")
         self.update_all()
 
     def update_all(self):
@@ -424,6 +505,9 @@ class LabPage(ExternalPage):
         self.left = QWidget()
         lay = QVBoxLayout(self.left)
         lay.addWidget(step_header(key))
+        lay.addWidget(self.viewer.controls)
+        lay.addWidget(hint("B: original / processed. F: focus / restore views. "
+                           "Keys 1-4: select slot. Space: previous slot."))
 
         cand = QGroupBox("Candidates")
         cl = QVBoxLayout(cand)
@@ -568,10 +652,34 @@ class LabPage(ExternalPage):
         self._timer.timeout.connect(self._tick)
         session.labChanged.connect(self._lab_changed)
         self._sync_preview_controls()
+        saved = window.workflow_settings.get("labs", {}).get(key, {}).get("viewer", {})
+        if isinstance(saved, dict):
+            count = saved.get("count")
+            if isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= 4:
+                self.viewer.set_count(count)
+            slots = saved.get("slots")
+            if isinstance(slots, list) and len(slots) == 4:
+                for i, index in enumerate(slots):
+                    if index == INPUT:
+                        self.viewer.slots[i], self.viewer.manual[i] = INPUT, True
+                    elif (isinstance(index, int) and not isinstance(index, bool)
+                          and 0 <= index < len(self.lab.candidates)):
+                        self.viewer.slots[i] = self.lab.candidates[index].uid
+                        self.viewer.manual[i] = True
+        self.viewer.controlsChanged.connect(self._viewer_controls_changed)
 
     # ------------------------------------------------------------------ helpers
     def settings(self) -> dict:
-        return self.lab.state()
+        indices = {c.uid: i for i, c in enumerate(self.lab.candidates)}
+        slots = [INPUT if key == INPUT else indices.get(key) if manual else None
+                 for key, manual in zip(self.viewer.slots, self.viewer.manual)]
+        return {**self.lab.state(), "viewer": {"count": self.viewer.count, "slots": slots}}
+
+    def _viewer_controls_changed(self):
+        c = self._selected()
+        if c is not None:
+            self.viewer.select_candidate(c.uid)
+        self.window.save_workflow_settings()
 
     def _selected(self) -> labs.LabCandidate | None:
         item = self.list.currentItem()
@@ -612,8 +720,7 @@ class LabPage(ExternalPage):
 
     def _deferred_refresh(self):
         self._refresh_pending = False
-        if self.window.step == self.key:
-            self.refresh()
+        self.refresh()
 
     def _tick(self):
         running = False
@@ -641,15 +748,15 @@ class LabPage(ExternalPage):
         self._fill_list()
         prev = lab.preview_input()
         ref_arr = prev[0] if prev is not None else None
-        items, auto = [], []
-        if ref_arr is not None:
-            items.append((INPUT, "Input (preview)", ref_arr))
-            for c in lab.candidates:
-                if c.ok:
-                    items.append((c.uid, f"{self._number(c)}. {c.label}", c.output))
-                    if c.compare:
-                        auto.append(c.uid)
+        items, auto = [(INPUT, "Input (preview)", ref_arr)], []
+        for c in lab.candidates:
+            items.append((c.uid, f"{self._number(c)}. {c.label}", c.output if c.ok else None))
+            if c.ok and c.compare:
+                auto.append(c.uid)
         self.viewer.set_content(items, auto, ref_arr)
+        selected = self._selected()
+        if selected is not None:
+            self.viewer.select_candidate(selected.uid)
         if self.pick_button.isChecked():
             self.viewer.set_picking(True, inp.data if inp is not None else None,
                                     lab.preview.box(inp.data.shape) if inp is not None else None)
@@ -688,8 +795,6 @@ class LabPage(ExternalPage):
             self.list.addItem(item)
         if sel_uid is not None:
             self._select(sel_uid)
-        if self.list.currentRow() < 0 and self.list.count():
-            self.list.setCurrentRow(0)
         self.list.blockSignals(False)
 
     def _request_reference(self):
@@ -757,14 +862,18 @@ class LabPage(ExternalPage):
         self._show_params()
         self._show_log()
         self._buttons()
-        if c is not None and c.uid in self.viewer.slots:
-            i = self.viewer.slots.index(c.uid)
-            if self.viewer.count == 1 or i < self.viewer.count:
-                self.viewer.set_active(i)
+        self.viewer.select_candidate(c.uid if c is not None else None)
 
     def _slot_activated(self, key):
-        if key is not None and key != INPUT and (self._selected() is None or self._selected().uid != key):
+        self.list.blockSignals(True)
+        if key is not None and key != INPUT:
             self._select(key)
+        else:
+            self.list.setCurrentRow(-1)
+        self.list.blockSignals(False)
+        self._show_params()
+        self._show_log()
+        self._buttons()
 
     def _show_params(self):
         c = self._selected()

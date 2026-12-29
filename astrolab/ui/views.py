@@ -322,8 +322,7 @@ class Tile(QFrame):
         self.view.key = self.combo.currentData()
         self.view.update()
         self.grid.assignmentChanged.emit()
-        if self.index == self.grid.selected:
-            self.grid.selectionChanged.emit(self.index)
+        self.grid.select(self.index)
 
     def assign(self, key: int):
         i = self.combo.findData(key)
@@ -429,19 +428,30 @@ class CompareGrid(QWidget):
         self.update_all()
 
     def select(self, index: int):
+        if index == -1 and self.focus:
+            self.set_focus(False)
         self.selected = index
         for t in self.tiles:
             t.view.selected = (t.index == index)
             t.view.update()
+            t.setVisible(not self.focus or t.index == index)
         self.selectionChanged.emit(index)
 
-    def selected_key(self) -> int:
-        return self.tiles[self.selected].view.key
+    def select_candidate(self, key):
+        if self.selected >= 0 and self.selected_key() == key:
+            return
+        index = next((t.index for t in self.tiles if t.view.key == key), -1)
+        self.select(index)
+
+    def selected_key(self) -> int | None:
+        return self.tiles[self.selected].view.key if self.selected >= 0 else None
 
     def assign_selected(self, key: int):
+        if self.selected < 0:
+            self.selected = 0
         self.tiles[self.selected].assign(key)
         self.assignmentChanged.emit()
-        self.selectionChanged.emit(self.selected)
+        self.select(self.selected)
 
     def assign_defaults(self):
         keys = [INPUT] + [c.uid for c in self.session.ws.candidates if c.enabled][:3]
@@ -460,9 +470,9 @@ class CompareGrid(QWidget):
         self.update_all()
 
     def set_focus(self, on: bool):
-        self.focus = on
+        self.focus = on and self.selected >= 0
         for t in self.tiles:
-            t.setVisible(not on or t.index == self.selected)
+            t.setVisible(not self.focus or t.index == self.selected)
 
     def zoom_to(self, scale):
         for t in self.tiles:

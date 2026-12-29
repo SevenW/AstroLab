@@ -45,6 +45,12 @@ header is removed; the Colour step solves the image again.
 The comparison view described in the [README](../README.md) and in [candidates.md](candidates.md).
 The accepted candidate is used at its current correction strength. Its label, parameters and
 strength are stored with the result and written to the FITS history and the workflow record.
+Candidate and viewport selection are linked: selecting a viewport selects its candidate in the
+left panel, and selecting a displayed candidate highlights its viewport. Selecting a candidate
+that is not displayed clears the viewport highlight without changing the displayed images.
+Selecting an original viewport clears the candidate selection. **Use selected result** passes
+the selected candidate's actual processed pixels to colour calibration, not the displayed stretch,
+background model or temporary original view.
 
 **VeraLux Nox.** VeraLux's gradient reduction (siril-scripts `VeraLux/VeraLux_Nox.py`) is a
 background candidate. The script only has a window, so Siril runs it with `pyscript` through
@@ -180,11 +186,21 @@ the metrics and the log show the backend the script reported, for example
 
 ### Viewer
 
-The buttons **1**–**4** next to *Views* show one to four synchronised views. The slots **A**–**D**
+The buttons **1**–**4** next to *Views* in the left control panel show one to four synchronised views.
+Each viewport has its image selector directly above it. The slots **A**–**D**
 hold the input and the ticked (*compare*) candidates, or any candidate chosen in a slot's list.
-Click a view to make it active; in single view, the slot buttons or keys `1`–`4` show slot
+Click a view to make it active; in single view, keys `1`–`4` show slot
 A–D and **Space** returns to the previous slot, for quick A/B blinking. All views share zoom, pan
-and the input's stretch, so differences are not display differences.
+and the input's stretch, so differences are not display differences. **B** (or the B button) toggles
+between the original input and the assigned processed images without changing the assignments.
+**F** (or the F button) focuses the active slot in one viewport; press it again to restore the
+selected number of viewports. Candidate parameters, comparison checkboxes, the viewport count
+and manually chosen images are remembered. Finished results load immediately, even while another
+workflow page is open.
+Selection follows the same rules as background extraction: the left-panel candidate and highlighted
+viewport agree, and an undisplayed candidate leaves no viewport highlighted. Selecting an input or
+empty viewport clears the candidate selection. **Use selected on the full image** uses that same
+selected candidate.
 
 ### Metrics
 

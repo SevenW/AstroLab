@@ -164,7 +164,7 @@ class MainWindow(QMainWindow):
         session.candidatesChanged.connect(self._refresh_list)
         session.candidateUpdated.connect(lambda _: self._show_metrics())
         session.pipelineChanged.connect(self._on_pipeline)
-        self.grid.selectionChanged.connect(lambda _: self._show_metrics())
+        self.grid.selectionChanged.connect(self._viewport_selected)
         self.grid.assignmentChanged.connect(self._save_comparison)
         self.grid.modeChanged.connect(self._sync_mode_actions)
         self.grid.modeChanged.connect(self._save_comparison)
@@ -352,6 +352,23 @@ class MainWindow(QMainWindow):
         if obj is self and event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
             self.grid.set_show_original(False)
         if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+                and event.key() in (Qt.Key.Key_B, Qt.Key.Key_F) and self.step in labs.STEPS
+                and isinstance(obj, QWidget) and obj.window() is self):
+            focus = QApplication.focusWidget()
+            if (isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox))
+                    or (isinstance(focus, QComboBox) and focus.isEditable())
+                    or event.modifiers() != Qt.KeyboardModifier.NoModifier):
+                return False
+            viewer = self.pages[self.step].viewer
+            if viewer.picking:
+                return False
+            if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                if event.key() == Qt.Key.Key_B:
+                    viewer.set_show_original(not viewer.show_original)
+                else:
+                    viewer.set_focus(not viewer.focus)
+            return True
+        if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
                 and event.key() == Qt.Key.Key_B and isinstance(obj, QWidget) and obj.window() is self):
             if event.type() == QEvent.Type.KeyRelease and self.grid.show_original:
                 if not event.isAutoRepeat():
@@ -380,7 +397,7 @@ class MainWindow(QMainWindow):
         left = QWidget()
         lay = QVBoxLayout(left)
         self.list = QListWidget()
-        self.list.itemSelectionChanged.connect(self._show_metrics)
+        self.list.itemSelectionChanged.connect(self._candidate_selection_changed)
         self.list.itemChanged.connect(self._candidate_checked)
         self.list.itemDoubleClicked.connect(lambda it: self.grid.assign_selected(it.data(Qt.ItemDataRole.UserRole)))
         lay.addWidget(self.list, 1)
@@ -553,8 +570,8 @@ class MainWindow(QMainWindow):
         self._act(m, "Fit", self.zoom_fit, "Ctrl+0")
         self._act(m, "100 %", lambda: self.zoom_to(1.0), "Ctrl+1")
         sync = self._act(m, "Synchronized zoom", self.grid.set_sync, "L", checkable=True, checked=True)
-        focus = self._act(m, "Focus selected tile", self.grid.set_focus, "F", checkable=True)
-        self.bge_actions += [sync, focus]
+        self.focus_action = self._act(m, "Focus selected tile", self.grid.set_focus, "F", checkable=True)
+        self.bge_actions += [sync, self.focus_action]
         m.addSeparator()
         m.addAction(self.left_dock.toggleViewAction())
         m.addAction(self.right_dock.toggleViewAction())
@@ -739,6 +756,10 @@ class MainWindow(QMainWindow):
             if c.uid == keep:
                 it.setSelected(True)
         self.list.blockSignals(False)
+        if self._selected_uid() is not None:
+            self.grid.select_candidate(self._selected_uid())
+        else:
+            self._viewport_selected(self.grid.selected)
         self._show_metrics()
 
     def _selected_uid(self):
@@ -747,9 +768,27 @@ class MainWindow(QMainWindow):
 
     def _selected(self):
         uid = self._selected_uid()
-        if uid is None:
-            uid = self.grid.selected_key()
         return next((c for c in self.session.ws.candidates if c.uid == uid), None)
+
+    def _candidate_selection_changed(self):
+        uid = self._selected_uid()
+        if uid is None:
+            self.grid.select(-1)
+        else:
+            self.grid.select_candidate(uid)
+        self._show_metrics()
+
+    def _viewport_selected(self, _):
+        self.focus_action.setChecked(self.grid.focus)
+        uid = self.grid.selected_key()
+        if uid is None:
+            self._show_metrics()
+            return
+        self.list.blockSignals(True)
+        self.list.setCurrentRow(-1)
+        self._pick_candidate(uid)
+        self.list.blockSignals(False)
+        self._show_metrics()
 
     def _show_metrics(self):
         c = self._selected()
