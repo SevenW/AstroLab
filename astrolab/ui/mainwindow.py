@@ -353,6 +353,26 @@ class MainWindow(QMainWindow):
         if obj is self and event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
             self.grid.set_show_original(False)
         if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+                and event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Up, Qt.Key.Key_PageUp,
+                                    Qt.Key.Key_Right, Qt.Key.Key_Down, Qt.Key.Key_PageDown)
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and isinstance(obj, QWidget) and obj.window() is self
+                and self.step in ("bge", *labs.STEPS)):
+            page = self.pages[self.step] if self.step != "bge" else None
+            viewer = page.viewer if page is not None else self.grid
+            candidate_list = page.list if page is not None else self.list
+            focus = QApplication.focusWidget()
+            if (viewer.focus and not (viewer.picking if page is not None else viewer.drawing)
+                    and focus is not None
+                    and not isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit,
+                                               QAbstractSpinBox, QComboBox))
+                    and (focus is viewer or viewer.isAncestorOf(focus)
+                         or focus is candidate_list or candidate_list.isAncestorOf(focus))):
+                if event.type() == QEvent.Type.KeyPress:
+                    backwards = event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Up, Qt.Key.Key_PageUp)
+                    self._navigate_focus_candidate(-1 if backwards else 1)
+                return True
+        if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
                 and event.key() in ((Qt.Key.Key_B, Qt.Key.Key_F, Qt.Key.Key_F1, Qt.Key.Key_F2)
                                     if self.step == "stars" else (Qt.Key.Key_B, Qt.Key.Key_F))
                 and self.step in labs.STEPS
@@ -390,6 +410,23 @@ class MainWindow(QMainWindow):
                 self.grid.set_show_original(event.type() == QEvent.Type.KeyPress)
             return True
         return super().eventFilter(obj, event)
+
+    def _navigate_focus_candidate(self, delta: int):
+        page = self.pages[self.step] if self.step != "bge" else None
+        candidates = page.lab.candidates if page is not None else self.session.ws.candidates
+        keys = [c.uid for c in candidates if (c.compare if page is not None else c.enabled)]
+        if not keys:
+            self.session.message.emit("No candidates are checked.")
+            return
+        viewer = page.viewer if page is not None else self.grid
+        current = viewer.slots[viewer.active] if page is not None else viewer.selected_key()
+        index = keys.index(current) if current in keys else (-1 if delta > 0 else 0)
+        key = keys[(index + delta) % len(keys)]
+        if page is not None:
+            viewer.assign_active(key)
+        else:
+            viewer.set_show_original(False)
+            viewer.assign_selected(key)
 
     def closeEvent(self, event):
         QApplication.instance().removeEventFilter(self)

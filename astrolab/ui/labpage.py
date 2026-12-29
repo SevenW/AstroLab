@@ -302,6 +302,11 @@ class LabViewer(QWidget):
             self.manual[slot] = True
             self.set_active(slot)
             return
+        self.assign_active(key)
+
+    def assign_active(self, key):
+        """Replace the active slot without switching to another slot showing the same key."""
+        self.set_show_original(False)
         self.slots[self.active] = key
         self.manual[self.active] = True
         self.set_active(self.active)
@@ -556,6 +561,7 @@ class LabPage(ExternalPage):
         lay.addWidget(step_header(key))
         lay.addWidget(self.viewer.controls)
         lay.addWidget(hint("B: original / processed. F: focus / restore views. "
+                           "In focus: arrows / PgUp / PgDn cycle ticked candidates. "
                            "Keys 1-4: select slot. Space: previous slot."))
         if self.starless:
             lay.addWidget(hint("F1: starless. F2: stars (input minus starless). Look for nebula structure "

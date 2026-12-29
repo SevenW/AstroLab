@@ -115,6 +115,119 @@ class UiSmoke(unittest.TestCase):
         w.close()
         s.pool.shutdown(wait=True)
 
+    def test_focus_keys_cycle_all_ticked_candidates_in_every_comparison_tab(self):
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        self.addCleanup(s.pool.shutdown, wait=True)
+        self.addCleanup(w.close)
+        for step in ("bge", "deconv", "denoise", "stars"):
+            with self.subTest(step=step):
+                w.goto(step)
+                page = w.pages[step] if step != "bge" else None
+                candidates = page.lab.candidates if page is not None else s.ws.candidates
+                first, unchecked, hidden = candidates[:3]
+                for c in candidates:
+                    if page is not None:
+                        c.compare = c in (first, hidden)
+                    else:
+                        c.enabled = c in (first, hidden)
+                if page is not None:
+                    page.refresh()
+                    viewer = page.viewer
+                    viewer.set_count(4)
+                    viewer.slots = ["input"] * 4
+                    viewer.assign_active(first.uid)
+                    candidate_list = page.list
+                else:
+                    w._refresh_list()
+                    viewer = w.grid
+                    for tile in viewer.tiles:
+                        tile.assign(0)
+                    viewer.assign_selected(first.uid)
+                    candidate_list = w.list
+                viewer.set_focus(True)
+                active = viewer.active if page is not None else viewer.selected
+                before = list(viewer.slots) if page is not None else [t.view.key for t in viewer.tiles]
+                self.assertNotIn(hidden.uid, before)
+
+                def current():
+                    return viewer.slots[viewer.active] if page is not None else viewer.selected_key()
+
+                target = viewer.panes[0] if page is not None else viewer.tiles[active].view
+                target.setFocus()
+                self.app.processEvents()
+                if page is not None:
+                    viewer.assign_active("input")
+                else:
+                    viewer.assign_selected(0)
+                QTest.keyClick(target, Qt.Key.Key_PageUp)
+                self.assertEqual(current(), hidden.uid)
+                QTest.keyClick(target, Qt.Key.Key_PageDown)
+                self.assertEqual(current(), first.uid)
+                for key, expected in ((Qt.Key.Key_Right, hidden), (Qt.Key.Key_Down, first),
+                                      (Qt.Key.Key_PageDown, hidden), (Qt.Key.Key_Left, first),
+                                      (Qt.Key.Key_Up, hidden), (Qt.Key.Key_PageUp, first)):
+                    QTest.keyClick(target, key)
+                    self.assertEqual(current(), expected.uid)
+                    self.assertIs(page._selected() if page is not None else w._selected(), expected)
+                    self.assertTrue(viewer.focus)
+                    self.assertEqual(viewer.active if page is not None else viewer.selected, active)
+                    assignments = viewer.slots if page is not None else [t.view.key for t in viewer.tiles]
+                    self.assertEqual([k for i, k in enumerate(assignments) if i != active],
+                                     [k for i, k in enumerate(before) if i != active])
+                after = list(viewer.slots) if page is not None else [t.view.key for t in viewer.tiles]
+                self.assertEqual(after, before)
+                candidate_list.setFocus()
+                self.app.processEvents()
+                repeat = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_PageDown,
+                                   Qt.KeyboardModifier.NoModifier, "", True)
+                self.app.sendEvent(candidate_list, repeat)
+                self.assertEqual(current(), hidden.uid)
+
+                editor = QLineEdit(page.left if page is not None else w)
+                editor.setText("abc")
+                editor.show()
+                editor.setFocus()
+                self.app.processEvents()
+                QTest.keyClick(editor, Qt.Key.Key_Left)
+                self.assertEqual(editor.cursorPosition(), 2)
+                self.assertEqual(current(), hidden.uid)
+                editor.hide()
+                combo = viewer.slot_combos[0] if page is not None else viewer.tiles[active].combo
+                combo.setFocus()
+                self.app.processEvents()
+                with patch.object(w, "_navigate_focus_candidate") as navigate:
+                    QTest.keyClick(combo, Qt.Key.Key_Up)
+                navigate.assert_not_called()
+                if page is not None:
+                    viewer.assign_active(hidden.uid)
+                else:
+                    viewer.assign_selected(hidden.uid)
+                target.setFocus()
+                self.app.processEvents()
+                viewer.set_focus(False)
+                QTest.keyClick(target, Qt.Key.Key_Right)
+                self.assertEqual(current(), hidden.uid)
+                viewer.set_focus(True)
+                if page is not None:
+                    first.compare = False
+                else:
+                    first.enabled = False
+                QTest.keyClick(target, Qt.Key.Key_Right)
+                self.assertEqual(current(), hidden.uid)
+                if page is not None:
+                    hidden.compare = False
+                else:
+                    hidden.enabled = False
+                messages = []
+                s.message.connect(messages.append)
+                QTest.keyClick(target, Qt.Key.Key_PageDown)
+                s.message.disconnect(messages.append)
+                self.assertEqual(messages, ["No candidates are checked."])
+                self.assertEqual(current(), hidden.uid)
+                self.assertTrue(viewer.focus)
+
     def test_comparison_settings_restore_and_auto_run_checked_candidates(self):
         settings.save({"tools": {"siril": "unchanged"}})
         img = synth.make_field((180, 240), stars=10).image

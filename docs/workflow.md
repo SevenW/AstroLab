@@ -52,6 +52,11 @@ Selecting an original viewport clears the candidate selection. **Use selected re
 the selected candidate's actual processed pixels to colour calibration, not the displayed stretch,
 background model or temporary original view.
 
+In **Focus** mode (**F**), use **Left**, **Up** or **Page Up** for the previous ticked candidate,
+and **Right**, **Down** or **Page Down** for the next. Navigation wraps through all ticked candidates
+in list order, including those not assigned to a viewport, replacing only the focused slot.
+These keys work from the viewport or candidate list, not parameter editors or image selectors.
+
 **VeraLux Nox.** VeraLux's gradient reduction (siril-scripts `VeraLux/VeraLux_Nox.py`) is a
 background candidate. The script only has a window, so Siril runs it with `pyscript` through
 AstroLab's launcher (`astrolab/sirilscripts/veralux_nox.py`), which does what the window does: it
@@ -194,7 +199,11 @@ A–D and **Space** returns to the previous slot, for quick A/B blinking. All vi
 and the input's stretch, so differences are not display differences. **B** (or the B button) toggles
 between the original input and the assigned processed images without changing the assignments.
 **F** (or the F button) focuses the active slot in one viewport; press it again to restore the
-selected number of viewports. Candidate parameters, comparison checkboxes, the viewport count
+selected number of viewports. As in Background, **Left** / **Up** / **Page Up** and
+**Right** / **Down** / **Page Down** cycle backwards and forwards through all ticked candidates
+in Focus mode, wrapping in list order and replacing only the active slot. This also applies to
+the Stars lab; candidates without a finished preview show their usual status placeholder.
+Candidate parameters, comparison checkboxes, the viewport count
 and manually chosen images are remembered. Finished results load immediately, even while another
 workflow page is open.
 Selection follows the same rules as background extraction: the left-panel candidate and highlighted
