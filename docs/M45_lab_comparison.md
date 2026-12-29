@@ -399,7 +399,7 @@ run times:
 | **Use selected on the full image** gave AstroLab RL, Siril's Gaussian PSF and GraXpert's PSF size the wrong FWHM: 4.25 px after a downscaled preview (0.85 × 5) and 3.45 px after a whole-image preview, against 1.86 px measured on a region | Whole-image runs and apply now use the FWHM of a full-resolution region: the preview's region, or the default centre region |
 | Downscaled previews make every denoiser look ineffective | The noise lab now warns on downscaled previews, as the deconvolution lab already did for scale-dependent tools |
 | Cancelling during the whole-image analysis still started the tool | The job checks for a cancel after the analysis |
-| Cosmic Clarity sharpen in region 2 was rejected by the orientation check (as is 0.87, flips 0.00) | The check accepts the best orientation from a correlation of 0.6 when it beats every other orientation by 0.4; blank or unrelated output still fails |
+| Cosmic Clarity sharpen in region 2 was rejected by the orientation check (as is 0.87, flips 0.00) | The check accepts the best orientation from a correlation of 0.5 when it beats every other orientation by 0.4; blank or unrelated output still fails |
 | Prism returned a blank image on the GPU for the whole image | Invalid GPU output is rejected and retried on the CPU, with a warning; selecting *cpu* avoids the GPU attempt |
 
 The relaxed orientation check applies to every step, including the Background step. Siril's RBF

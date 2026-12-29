@@ -133,8 +133,21 @@ class Orientation(unittest.TestCase):
         out, note, _ = match_orientation(f.image, changed)
         self.assertIs(out, changed)
         self.assertEqual(note, "")
-        with self.assertRaises(ToolError):              # correlation 0.56
-            match_orientation(f.image, f.image + 1.5 * noise[None])
+        changed = f.image + 1.68 * noise[None]         # correlation approximately 0.51
+        correlation = np.corrcoef(L.ravel(), changed.mean(0).ravel())[0, 1]
+        self.assertGreater(correlation, 0.50)
+        self.assertLess(correlation, 0.52)
+        for candidate in (changed, changed[:, ::-1]):
+            out, _, _ = match_orientation(f.image, candidate)
+            np.testing.assert_array_equal(out, changed)
+        with self.assertRaises(ToolError):              # correlation below 0.50
+            match_orientation(f.image, f.image + 1.9 * noise[None])
+        ambiguous = f.image + 1.5 * noise[None] + 0.5 * f.image[:, ::-1]
+        self.assertGreater(np.corrcoef(L.ravel(), ambiguous.mean(0).ravel())[0, 1], 0.50)
+        with self.assertRaisesRegex(ToolError, "next best .*lead of 0.40"):
+            match_orientation(f.image, ambiguous)
+        with self.assertRaises(ToolError):              # ambiguous vertical orientation
+            match_orientation(f.image, f.image + f.image[:, ::-1])
         with self.assertRaises(ToolError):              # blank output (SyQon Prism on a 26 MP image)
             match_orientation(f.image, np.full_like(f.image, 0.0375))
 

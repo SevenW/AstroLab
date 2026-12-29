@@ -107,6 +107,29 @@ class LabMetrics(unittest.TestCase):
 
 
 class LabCommands(unittest.TestCase):
+    def test_denoise_accepts_unambiguous_lower_correlation(self):
+        inp = field((200, 300), stars=60)
+        ref = inp.mean(0)
+        ref = ref - ref.mean()
+        noise = np.random.default_rng(42).normal(size=ref.shape).astype(np.float32)
+        noise -= noise.mean()
+        noise -= (noise * ref).sum() / (ref * ref).sum() * ref
+        noise *= np.linalg.norm(ref) / np.linalg.norm(noise)
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: name, models=lambda mode: "models")
+
+        for tool, target in (("cc_denoise", 0.54), ("prism", 0.56)):
+            with self.subTest(tool=tool):
+                expected = (inp + np.sqrt(1 / target ** 2 - 1) * noise[None]).astype(np.float32)
+                correlation = np.corrcoef(inp.mean(0).ravel(), expected.mean(0).ravel())[0, 1]
+                self.assertAlmostEqual(correlation, target, places=2)
+                with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                        patch.object(adapter, "_run_script", return_value=(expected, None, "GPU log")) as run:
+                    result = env.run(labs.TOOLS[tool], {"device": "gpu"}, inp, None, RunContext(), {})
+                np.testing.assert_array_equal(result.output, expected)
+                self.assertEqual(run.call_count, 1)
+
     def test_prism_retries_mismatched_gpu_output_on_cpu(self):
         inp = field((64, 80), stars=20)
         expected = inp * 0.9
