@@ -10,7 +10,7 @@ AstroLab follows the linear part of StretchLab's
 | 3 | Colour | Siril `platesolve` + `spcc` | SPCC measures star photometry against Gaia spectra; it needs linear, gradient-free data and the field's coordinates. |
 | 4 | Deconvolution | AstroLab lab comparing Siril (RL, Wiener, split Bregman), BlurXTerminator, GraXpert AI, Cosmic Clarity and a reference RL; or an imported result | Blur is a convolution only on linear data. |
 | 5 | Noise | AstroLab lab comparing Siril denoise, NoiseXTerminator, GraXpert AI, SyQon Prism, Cosmic Clarity, VeraLux Silentium and a reference wavelet; or an imported result | Deconvolution amplifies noise; keep this reduction gentle. |
-| 6 | Stars | External (StarXTerminator on linear data) | A starless layer lets StretchLab stretch stars and nebula separately. |
+| 6 | Stars | AstroLab lab comparing StarNet++, StarXTerminator CLI and SyQon Starless; or an imported layer | A starless layer lets StretchLab stretch stars and nebula separately. |
 | 7 | Stretch | StretchLab | Everything that shapes the look comes after the linear stage. |
 
 ## How results flow
@@ -261,11 +261,58 @@ For deconvolution the mean difference was 1.9e-6 and the maximum 5.8e-3, at a fe
 
 ## 6. Stars
 
-This step uses other programs. **Export input** writes the step's input as a float32 FITS file;
-**Import result** loads the processed file (a mono result is repeated over RGB; flips are detected
-and undone). **Import starless layer** keeps the image and adds the starless
-layer, which StretchLab can use for separate star and nebula stretches. StarNet++ needs stretched
-data, so leave it to StretchLab.
+The Stars page uses the same candidates, cached preview queue, GPU/CPU limits and linked viewport
+selection as the other comparison labs. **B** toggles the original, **F** focuses the selected
+viewport and restores the chosen layout, **F1** shows starless images, and **F2** shows the signed
+stars layer (`input - starless`). The common input stretch is used for both views; negative differences
+are retained in the arrays and metrics, although the display renders values below black as black.
+Check the F2 view for nebula structure accidentally removed with the stars.
+
+| Tool | Setup and execution |
+|---|---|
+| StarNet++ | Install its CLI and configure its path in Siril Preferences > Miscellaneous. AstroLab runs `starnet -stretch -nostarmask`: Siril temporarily stretches linear data and inversely stretches the starless result. Optional 2x upscaling and stride controls are available. |
+| StarXTerminator | Install the RC-Astro CLI and activate its SXT licence. AstroLab runs `rc-astro sxt` with the selected device and float32 FITS output. |
+| SyQon Starless | Install/update `SyQon/Starless.py` with Siril's Scripts > Get scripts, or set the siril-scripts folder in AstroLab. Siril 1.4+ is required. Zenith downloads on first use; Axiom V3 needs its model in Siril's user-data `syqon_starless` folder. Tile size, overlap and GPU/CPU controls map to the script's programmatic interface. AstroLab explicitly loads the saved `starless_in` result so a failed in-place update cannot be mistaken for success. |
+
+Use a full-resolution region for comparisons: downscaling alters small stars and their artefacts.
+Unavailable tools and model/licence errors are shown rather than replaced with another algorithm.
+Model downloads, network access and licence activation are managed by the installed tools, not
+bundled or performed by AstroLab itself.
+
+### Star-removal metrics
+
+The input's isolated stars and extended-structure masks are shared by all candidates. Best values
+per row are highlighted in green; these are diagnostics, not a calibrated overall quality score.
+
+* **Residual star contrast / stars with residuals:** positive core contrast in the starless image,
+  relative to the input star, measured against a local annulus. Residuals must exceed three input
+  noise sigmas and 1% of the original contrast to count.
+* **Star-hole depth / stars with holes:** negative core contrast below the local annulus at the same
+  star positions, with the same significance thresholds. This catches over-removal rather than
+  rewarding it as perfect star removal.
+* **Nebula level / structure in stars layer:** removed signal on the input nebula mask away from
+  stars, as a fraction of its level above the sky, and its correlation with the input nebulosity.
+  The sky offset uses masked smoothing to exclude removed stars. Near zero is best; a uniform
+  pedestal change does not count as nebula leakage.
+* **Nebula detail kept / sky level shift:** noise-corrected band-pass contrast should stay near
+  100%, and sky shifts near zero. These help reject destructive or blank outputs.
+
+Star metrics are unavailable when no suitable stars are detected; nebula metrics are unavailable
+without enough measurable extended structure. These cannot prove that all faint, blended or
+saturated stars were removed, or distinguish every compact nebula feature from a star, so inspect
+both layer views before choosing a result.
+
+**Use selected on the full image** runs the selected candidate at full resolution (or reuses a
+whole-image preview). The step keeps the original input pixels and attaches the chosen starless
+layer, including tool/parameter provenance. StretchLab therefore receives both the original and
+starless layers for independent stretching. **Export input**, **Import starless layer** (same-size,
+linear FITS/TIFF, with mono expansion and orientation matching), and **Skip step** remain available.
+
+Interfaces verified against [Siril's StarNet command](https://siril.readthedocs.io/en/stable/Commands.html#starnet),
+[RC-Astro's CLI installation guide](https://www.rc-astro.com/stand-alone-rc-astro-tools-installation-instructions/)
+and [SyQon Starless.py](https://gitlab.com/free-astro/siril-scripts/-/blob/main/SyQon/Starless.py).
+Automated tests cover commands and workflow integration with test adapters; the three external
+neural-network tools still require validation with your installed executables, licences and models.
 
 ## 7. Stretch: StretchLab hand-off
 

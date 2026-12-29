@@ -63,8 +63,108 @@ class LabMetrics(unittest.TestCase):
         halved = lm.evaluate("denoise", ref, f.image, f.image - 0.5 * f.nebula + 0.01)
         self.assertGreater(halved["signal_loss"], 25)
 
+    def test_star_removal_metrics_distinguish_residuals_holes_and_nebula_loss(self):
+        f = synth.make_field((256, 256), seed=8, stars=0, gradient_amp=0, noise=0.0005, nebula_amp=0.03)
+        stars = np.zeros_like(f.image)
+        for y in range(32, 225, 32):
+            for x in range(32, 225, 32):
+                stars += 0.08 * synth.gaussian_blob((256, 256), x, y, 1.6, 1.6)[None]
+        inp = f.image + stars
+        ref = lm.analyse_input(inp)
+        self.assertGreater(len(ref.stars), 20)
+        good = lm.evaluate("stars", ref, inp, f.image)
+        unchanged = lm.evaluate("stars", ref, inp, inp)
+        holes = lm.evaluate("stars", ref, inp, f.image - 0.3 * stars)
+        leaked = lm.evaluate("stars", ref, inp, f.image - 0.5 * f.nebula)
+        blank = lm.evaluate("stars", ref, inp, np.zeros_like(inp))
+        self.assertLess(good["residual_peak"], 2)
+        self.assertLess(good["residual_stars"], 10)
+        self.assertGreater(unchanged["residual_peak"], 90)
+        self.assertGreater(unchanged["residual_stars"], 90)
+        self.assertLess(good["star_holes"], 10)
+        self.assertGreater(holes["star_holes"], 90)
+        self.assertGreater(holes["hole_depth"], 20)
+        self.assertLess(abs(good["nebula_loss"]), 1)
+        self.assertGreater(leaked["nebula_loss"], 30)
+        self.assertGreater(leaked["nebula_corr"], 0.8)
+        self.assertGreater(blank["nebula_loss"], 90)
+        self.assertGreater(abs(blank["sky_shift"]), 10)
+        ranked = lm.rank("stars", {1: good, 2: holes, 3: leaked})
+        self.assertEqual(ranked["nebula_loss"], 1)
+        self.assertEqual(ranked["star_holes"], 1)
+        shifted = lm.evaluate("stars", ref, inp, f.image - 0.01)
+        self.assertAlmostEqual(shifted["nebula_loss"], good["nebula_loss"], delta=0.05)
+        self.assertAlmostEqual(shifted["hole_depth"], good["hole_depth"], delta=0.05)
+
+    def test_star_metrics_without_stars_or_nebula_are_unavailable(self):
+        inp = np.full((1, 64, 64), 0.05, np.float32)
+        ref = lm.analyse_input(inp)
+        v = lm.evaluate("stars", ref, inp, inp)
+        self.assertEqual(v["stars"], 0)
+        for key in ("residual_peak", "residual_stars", "hole_depth", "star_holes", "nebula_loss", "nebula_corr"):
+            self.assertIsNone(v[key])
+        self.assertEqual(v["sky_shift"], 0)
+
 
 class LabCommands(unittest.TestCase):
+    def test_star_tools_use_documented_commands_and_saved_starless_output(self):
+        seen = []
+
+        class FakeSiril:
+            _version = (1, 4, 6)
+
+            def available(self):
+                return True, "siril 1.4.6"
+
+            def run_lab(self, inp, header, commands, ctx, **kwargs):
+                seen.append((commands, kwargs))
+                return RunResult(inp * 0.5)
+
+        class FakeRc:
+            def available(self):
+                return True, "rc-astro"
+
+            def run(self, product, args, inp, ctx, device, header):
+                seen.append((product, args, device))
+                return RunResult(inp * 0.5)
+
+        script = r"C:\scripts with spaces\SyQon\Starless.py"
+        env = labs.ToolEnv(lambda: FakeSiril(), lambda: FakeRc(), scripts=lambda name: script)
+        inp = np.ones((3, 32, 32), np.float32)
+        env.run(labs.TOOLS["starnet"], {"upscale": True}, inp, None, RunContext(), {})
+        self.assertEqual(seen[-1][0], ["starnet -stretch -nostarmask -stride=256 -upscale"])
+        self.assertTrue(seen[-1][1]["must_change"])
+        env.run(labs.TOOLS["sxt"], {"device": "cpu"}, inp, None, RunContext(), {})
+        self.assertEqual(seen[-1], ("sxt", [], "cpu"))
+        env.run(labs.TOOLS["syqon_starless"], {"device": "cpu", "model": "axiom3"},
+                inp, None, RunContext(), {})
+        self.assertEqual(seen[-1][0], [f"pyscript {siril._quote(script)} --tile-size 512 --overlap 64 "
+                                      "--axiom3 --no_gpu", "load starless_in"])
+        self.assertEqual(seen[-1][1]["need"], siril.MIN_VERSION_PYSCRIPT)
+        self.assertTrue(seen[-1][1]["must_change"])
+
+    def test_sxt_adapter_loads_starless_pixels_and_reports_failure(self):
+        from astrolab import fileio
+        from astrolab.adapters.base import ToolError
+        inp = field((64, 80), stars=4)
+        expected = inp * 0.75
+
+        def process(cmd, folder, ctx):
+            self.assertEqual(cmd[1], "sxt")
+            self.assertIn("--depth", cmd)
+            fileio.write_fits(cmd[cmd.index("-o") + 1], expected, roworder="BOTTOM-UP")
+            return 0, "StarXTerminator permanently licensed."
+        adapter = rcastro.RcAstroAdapter("rc-astro")
+        with patch.object(adapter, "available", return_value=(True, "rc-astro")), \
+                patch.object(rcastro, "run_process", side_effect=process):
+            result = adapter.run("sxt", [], inp, RunContext())
+        np.testing.assert_allclose(result.output, expected)
+        self.assertEqual(result.version, "rc-astro sxt")
+        with patch.object(adapter, "available", return_value=(True, "rc-astro")), \
+                patch.object(rcastro, "run_process", return_value=(1, "SXT licence missing")):
+            with self.assertRaisesRegex(ToolError, "SXT licence missing"):
+                adapter.run("sxt", [], inp, RunContext())
+
     def test_siril_commands(self):
         p = labs.TOOLS["siril_rl"].coerce({"psf": "gaussian", "fwhm": 0, "iterations": 15, "reg": "tv",
                                            "alpha": 3000})

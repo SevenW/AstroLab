@@ -1,6 +1,6 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 AstroLab contributors
-"""Metrics for the deconvolution and noise-reduction labs.
+"""Metrics for the deconvolution, noise-reduction and star-removal labs.
 
 All measurements compare a tool's output with the same (preview) input, on luminance (the mean of
 the channels), using masks and a star list built once from the input (:func:`analyse_input`):
@@ -91,7 +91,30 @@ DENOISE_METRICS = (
               "input noise sigma.", "\u03c3"),
 )
 
-METRICS = {"deconv": DECONV_METRICS, "denoise": DENOISE_METRICS}
+STAR_METRICS = (
+    MetricDef("residual_peak", "Residual star contrast", ".1f", "low", "Median positive core contrast "
+              "in the starless image, relative to the input star's local core contrast. Noise below "
+              "3 sigma is ignored; lower means more complete removal.", "%"),
+    MetricDef("residual_stars", "Stars with residuals", ".0f", "low", "Input stars whose remaining "
+              "positive core contrast exceeds 3 sigma and 1% of their original contrast.", "%"),
+    MetricDef("hole_depth", "Star-hole depth", ".1f", "low", "Median negative core contrast at input "
+              "star positions, relative to original contrast. Local annuli define the background; "
+              "dips below 3 sigma are ignored.", "%"),
+    MetricDef("star_holes", "Stars with holes", ".0f", "low", "Input stars whose core falls below "
+              "the local background by over 3 sigma and 1% of original contrast.", "%"),
+    MetricDef("nebula_loss", "Nebula level in stars layer", "+.1f", "zero", "Removed signal on the "
+              "input's extended-structure mask, away from stars, relative to its level above the sky. "
+              "A uniform pedestal shift is excluded; near zero is best.", "%"),
+    MetricDef("nebula_corr", "Nebula structure in stars layer", "+.2f", "zero", "Correlation of "
+              "input - starless with the input nebulosity, outside the grown star mask. Near zero "
+              "means the stars layer does not contain coherent nebula structure."),
+    MetricDef("detail_kept", "Nebula detail kept", ".0f", "one", "Noise-corrected 1-3 px band-pass "
+              "contrast on the extended-structure mask after / before.", "%"),
+    MetricDef("sky_shift", "Sky level shift", "+.2f", "zero", "Change of the smoothed sky median "
+              "in units of the input pixel noise.", "\u03c3"),
+)
+
+METRICS = {"deconv": DECONV_METRICS, "denoise": DENOISE_METRICS, "stars": STAR_METRICS}
 
 
 @dataclass
@@ -140,15 +163,21 @@ def _background(L: np.ndarray) -> np.ndarray:
     return out
 
 
-def _sky_offset(d: np.ndarray, sky: np.ndarray, s: float = 8.0) -> float:
+def _sky_offset(d: np.ndarray, sky: np.ndarray, s: float = 8.0, exclude: np.ndarray | None = None) -> float:
     """Median over the sky pixels of ``d`` blurred with a Gaussian of sigma ``s`` (on a 2x2 binned copy).
 
     The heavy blur matters: the sky mask selects noise dips, which a denoiser lifts, so the median of
-    the unblurred difference would be biased."""
+    the unblurred difference would be biased. With ``exclude``, normalised masked smoothing prevents
+    removed stars from leaking into the sky offset."""
     f = 2 if min(d.shape) >= 64 else 1
     h, w = d.shape[0] // f, d.shape[1] // f
-    small = d[:h * f, :w * f].reshape(h, f, w, f).mean(axis=(1, 3))
+    weight = None if exclude is None else (~exclude[:h * f, :w * f]).astype(np.float32)
+    data = d[:h * f, :w * f]
+    small = (data if weight is None else data * weight).reshape(h, f, w, f).mean(axis=(1, 3))
     small = ndimage.gaussian_filter(small, s / f, mode="nearest")
+    if weight is not None:
+        weight = ndimage.gaussian_filter(weight.reshape(h, f, w, f).mean(axis=(1, 3)), s / f, mode="nearest")
+        small /= np.maximum(weight, 1e-12)
     ys, xs = np.nonzero(sky[:h * f, :w * f])
     return float(np.median(small[ys // f, xs // f])) if ys.size else 0.0
 
@@ -422,9 +451,60 @@ def _corr(a: np.ndarray, b: np.ndarray) -> float | None:
     return float((a * b).sum() / d) if d > 0 else None
 
 
+def _star_removal(ref: Reference, out: np.ndarray) -> dict:
+    L = luminance(out)
+    removed = ref.lum - L
+    offset = _sky_offset(removed, ref.sky, exclude=ref.star_mask)
+    v = {"stars": len(ref.stars), "sky_shift": float(-offset / ref.sigma),
+         "residual_peak": None, "residual_stars": None, "hole_depth": None, "star_holes": None,
+         "nebula_loss": None, "nebula_corr": None, "detail_kept": None}
+    if ref.signal is not None:
+        level = float((ref.lum - ref.bg)[ref.signal].mean())
+        lost = removed[ref.signal] - offset
+        v["nebula_loss"] = float(lost.mean() / level * 100) if level > 0 else None
+        signal = (ref.lum - ref.bg)[ref.signal]
+        corr = _corr(lost, signal)
+        if corr is None and lost.size >= 50 and np.var(signal) > 0 and np.var(lost) < 1e-16:
+            corr = 0.0
+        v["nebula_corr"] = corr
+        bn, bs = _detail(L, ref.sky, ref.signal)
+        energy = ref.band_signal - ref.band_noise
+        if energy > 0.25 * ref.band_noise:
+            v["detail_kept"] = float(np.sqrt(max(bs - bn, 0.0) / energy) * 100)
+    if len(ref.stars):
+        fwhm = float(np.median(ref.stars[:, 2]))
+        radius = min(32, max(FIT_RADIUS, int(np.ceil(3 * fwhm))))
+        before = _cutouts(ref.lum, ref.stars[:, :2], radius)
+        after = _cutouts(L, ref.stars[:, :2], radius)
+        y, x = np.mgrid[-radius:radius + 1, -radius:radius + 1]
+        dx = ref.stars[:, 0] - np.rint(ref.stars[:, 0])
+        dy = ref.stars[:, 1] - np.rint(ref.stars[:, 1])
+        r2 = (x[None] - dx[:, None, None]) ** 2 + (y[None] - dy[:, None, None]) ** 2
+        widths = ref.stars[:, 2, None, None]
+        core = r2 <= np.maximum(widths / 2, 1.0) ** 2
+        annulus = (r2 >= (1.5 * widths) ** 2) & (r2 <= (2.5 * widths) ** 2)
+        count = core.sum(axis=(1, 2))
+        bg_in = np.ma.median(np.ma.array(before, mask=~annulus), axis=(1, 2)).filled(np.nan)
+        bg_out = np.ma.median(np.ma.array(after, mask=~annulus), axis=(1, 2)).filled(np.nan)
+        contrast = (before * core).sum(axis=(1, 2)) / count - bg_in
+        residual = (after * core).sum(axis=(1, 2)) / count - bg_out
+        threshold = 3 * ref.sigma * np.sqrt(1 / count + np.pi / (2 * np.maximum(annulus.sum(axis=(1, 2)), 1)))
+        valid = np.isfinite(residual) & np.isfinite(contrast) & (contrast > threshold)
+        v["stars"] = int(valid.sum())
+        if valid.any():
+            c, r, t = contrast[valid], residual[valid], threshold[valid]
+            v["residual_peak"] = float(np.median(np.maximum(r - t, 0) / c) * 100)
+            v["hole_depth"] = float(np.median(np.maximum(-r - t, 0) / c) * 100)
+            v["residual_stars"] = float(((r > t) & (r > 0.01 * c)).mean() * 100)
+            v["star_holes"] = float(((-r > t) & (-r > 0.01 * c)).mean() * 100)
+    return v
+
+
 def evaluate(step: str, ref: Reference, inp: np.ndarray, out: np.ndarray) -> dict:
     """Metric values (see :data:`METRICS`) of ``out`` against the analysed input ``ref``."""
     out = np.asarray(out, np.float32)
+    if step == "stars":
+        return _star_removal(ref, out)
     Lo = luminance(out)
     ro = Lo - ref.bg
     sigma_o = max(sky_noise(Lo, ref.sky), 1e-12)

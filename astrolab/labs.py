@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 AstroLab contributors
-"""Comparison labs for the deconvolution and noise-reduction steps (no Qt).
+"""Comparison labs for deconvolution, noise reduction and star removal (no Qt).
 
 A :class:`Lab` holds candidates (a tool plus its parameters) that run on a *preview* of the step's
 input: a region of interest at full resolution, a downscaled copy or the full image.  Runs go
@@ -26,7 +26,7 @@ from .adapters import labref
 from .adapters.base import Cancelled, RunContext, RunResult, ToolError, match_orientation
 from .metrics import lab as metrics
 
-STEPS = ("deconv", "denoise")
+STEPS = ("deconv", "denoise", "stars")
 FAMILIES = {"builtin": "AstroLab", "siril": "Siril", "rcastro": "RC-Astro CLI", "pyscript": "Siril script"}
 LANES = ("gpu", "cpu")
 DEFAULT_LIMITS = {"gpu": 1, "cpu": 2}
@@ -220,6 +220,26 @@ TOOLS: dict[str, Tool] = {t.key: t for t in (
          about="siril-scripts VeraLux/VeraLux_Silentium.py: VeraLux's noise reduction, wavelet (SWT) noise "
                "suppression for linear data with star and structure protection, NumPy on the CPU. The script "
                "only has a window, so AstroLab's launcher calls its engine with the values of the sliders."),
+    Tool("starnet", "stars", "StarNet++", "siril",
+         (Param("upscale", "Upscale tight stars", "bool", False,
+                tip="Upsample 2x for inference and return to the original size."),
+          Param("stride", "Stride (px)", "choice", 256, choices=(64, 128, 256),
+                tip="StarNet's recommended stride is 256.")),
+         accel=True, native_scale=True,
+         about="Siril starnet -stretch: reversible pre-stretch for linear images. Install StarNet++ "
+               "and configure its CLI path in Siril Preferences > Miscellaneous."),
+    Tool("sxt", "stars", "StarXTerminator", "rcastro", (_device(),),
+         accel=True, native_scale=True, about="RC-Astro CLI (rc-astro sxt). Requires an SXT CLI licence "
+         "and its model; the output is the starless image."),
+    Tool("syqon_starless", "stars", "SyQon Starless", "pyscript",
+         (Param("model", "Model", "choice", "zenith", choices=("zenith", "axiom3"),
+                tip="Zenith downloads on first use; Axiom V3 requires the separately installed model."),
+          Param("tile_size", "Tile size (px)", "choice", 512, choices=(256, 320, 384, 512, 640, 768, 896, 1024)),
+          Param("overlap", "Tile overlap (px)", "choice", 64, choices=(0, 16, 32, 48, 64, 96, 128)),
+          _device(("gpu", "cpu"), "gpu")),
+         accel=True, native_scale=True, script="Starless.py",
+         about="siril-scripts SyQon/Starless.py (Siril 1.4+), in programmatic mode. Uses reversible "
+               "stretching for linear input. Models live in Siril's user-data syqon_starless folder."),
 )}
 
 DEFAULTS = {
@@ -227,6 +247,7 @@ DEFAULTS = {
                ("cc_sharpen", {})],
     "denoise": [("builtin_starlet", {}), ("siril_denoise", {}), ("siril_denoise", {"method": "vst"}),
                 ("nxt", {}), ("graxpert_denoise", {}), ("prism", {}), ("cc_denoise", {}), ("silentium", {})],
+    "stars": [("starnet", {}), ("sxt", {}), ("syqon_starless", {})],
 }
 
 
@@ -340,7 +361,8 @@ class ToolEnv:
             return self.rcastro().run(tool.key, _rc_args(tool.key, p), inp, ctx, p.get("device", "auto"), header)
         siril = self.siril()
         if tool.family == "siril":
-            return siril.run_lab(inp, header, _siril_commands(tool.key, p, fwhm), ctx, what=tool.label)
+            return siril.run_lab(inp, header, _siril_commands(tool.key, p, fwhm), ctx, what=tool.label,
+                                 must_change=tool.step == "stars")
         from .adapters.siril import MIN_VERSION_PYSCRIPT, _quote
         args = _script_args(tool.key, p, fwhm)
         path = self.script_for(tool)
@@ -351,7 +373,10 @@ class ToolEnv:
             if tool.models:
                 head.append(_quote(f"--models-dir={self.models_dir(tool.models)}"))
         cmd = " ".join(head + args)
-        res = siril.run_lab(inp, header, [cmd], ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label, must_change=True)
+        commands = [cmd]
+        if tool.key == "syqon_starless":
+            commands.append("load starless_in")
+        res = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label, must_change=True)
         name = " ".join(x for x in (os.path.basename(path), script_version(res.log)) if x)
         res.version = ", ".join(x for x in (res.version, name, script_backend(res.log)) if x)
         return res
@@ -414,10 +439,17 @@ def _siril_commands(key: str, p: dict, fwhm: float) -> list[str]:
         if p["indep"]:
             args.append("-indep")
         return [" ".join(args)]
+    if key == "starnet":
+        args = ["starnet", "-stretch", "-nostarmask", f"-stride={p['stride']}"]
+        if p["upscale"]:
+            args.append("-upscale")
+        return [" ".join(args)]
     raise ToolError(f"unknown Siril tool {key}")
 
 
 def _rc_args(key: str, p: dict) -> list[str]:
+    if key == "sxt":
+        return []
     if key == "bxt":
         if p["correct_only"]:
             return ["--correct-only"]       # the CLI rejects any sharpening, halo or PSF option with it
@@ -432,6 +464,11 @@ def _rc_args(key: str, p: dict) -> list[str]:
 def _script_args(key: str, p: dict, fwhm: float) -> list[str]:
     from .adapters.siril import _quote
     cpu = p.get("device") == "cpu"
+    if key == "syqon_starless":
+        args = ["--tile-size", str(p["tile_size"]), "--overlap", str(p["overlap"])]
+        if p["model"] == "axiom3":
+            args.append("--axiom3")
+        return args + (["--no_gpu"] if cpu else [])
     if key == "cc_sharpen":
         args = ["--mode", "sharpen", _quote(f"--sharpening-mode={CC_SHARPEN_MODES[p['target']]}"),
                 f"--stellar-amount={p['stellar']:g}", f"--nonstellar-amount={p['nonstellar']:g}"]

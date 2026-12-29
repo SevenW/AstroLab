@@ -55,8 +55,11 @@ step's result resets every later result.
    FWHM, ringing, noise amplification, noise reduction and detail and star preservation; then
    **Use selected on the full image**. Export / import / skip remain available. See
    [docs/M45_lab_comparison.md](docs/M45_lab_comparison.md) for measured results, timings and ratings.
-6. **Stars**: export the input, process it in another program (StarXTerminator, ...), and import
-   a starless layer; or skip.
+6. **Stars**: compare StarNet++ (through Siril), StarXTerminator CLI and SyQon Starless in the same
+   lab layout. **F1** shows starless results; **F2** shows the stars layer (input minus starless).
+   Metrics flag residual stars, star holes and nebula leakage into the stars layer. Apply the
+   chosen tool to the full image, keeping the original together with its starless layer; export /
+   import / skip remain available. See [docs/workflow.md](docs/workflow.md#6-stars) for setup.
 7. **Stretch**: export the linear result (plus starless layer and a JSON record of the steps)
    and open it in [StretchLab](https://github.com/SevenW/StretchLab). The launcher is found next
    to the AstroLab folder, in File > Tool locations, or with `ASTROLAB_STRETCHLAB`.
@@ -184,16 +187,16 @@ astrolab/
   fileio.py        unclipped float32 FITS/TIFF I/O
   masks.py         valid / stars / sky / nebula masks, regions
   metrics/bge.py   BGE metrics
-  metrics/lab.py   deconvolution and noise-reduction metrics
+  metrics/lab.py   deconvolution, noise-reduction and star-removal metrics
   inject.py        injection and gradient tests
   adapters/        siril (BGE, plate solve + SPCC, lab commands and scripts), graxpert, rcastro,
                    nox (VeraLux Nox BGE), reference and labref (in-process methods), shared process runner
   workspace.py     headless BGE core (candidates, scoring, export + manifest)
-  labs.py          deconvolution / noise labs: tools, previews, result cache, run queue
+  labs.py          deconvolution / noise / stars labs: tools, previews, result cache, run queue
   workflow.py      workflow steps, pipeline of step outputs, crop detection, StretchLab launch
   display.py       shared stretch, pedestal matching, 8-bit pyramids
   ui/              PySide6 app (mainwindow: step shell; steps: per-step panels; stageview: before/after;
-                   labpage: deconvolution / noise labs)
+                   labpage: deconvolution / noise / stars labs)
   cli.py           headless `bge` command
 ```
 

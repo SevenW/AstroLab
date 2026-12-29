@@ -577,8 +577,7 @@ class ExternalPage(StepPage):
         lay.addWidget(self.next_button)
         if self.starless:
             lay.addWidget(hint("The image itself is passed on unchanged together with its starless layer; "
-                               "StretchLab derives the stars layer. StarNet++ needs stretched data, so with "
-                               "StarNet skip this step and let StretchLab remove the stars."))
+                               "StretchLab derives the stars layer. Keep imported starless data linear."))
         lay.addStretch(1)
         self.right = QTextBrowser()
 

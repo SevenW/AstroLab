@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 AstroLab contributors
-"""Comparison labs for deconvolution and noise reduction (GUI).
+"""Comparison labs for deconvolution, noise reduction and star removal (GUI).
 
 The left panel holds the candidate list, the selected candidate's parameters, the preview region
 and the run queue; the centre shows 1-4 synchronised views (slots A-D) or one view switched between
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBo
 
 from .. import display, labs, workflow
 from ..adapters.siril import log_lines
+from ..adapters.rcastro import PRODUCTS
 from ..metrics.lab import METRICS, rank
 from . import style
 from .stageview import StagePane
@@ -27,6 +28,7 @@ from .views import ViewState
 
 SLOTS = "ABCD"
 INPUT = "input"
+IMPORTED = "imported"
 STATUS_COLOUR = {"done": style.DONE, "failed": "#f07a70", "unavailable": style.MUTED, "cancelled": style.MUTED,
                  "running": "#e8b84a", "queued": "#e8b84a"}
 PREVIEW_LABELS = {"roi": "Region at full resolution", "downscale": "Whole image, downscaled",
@@ -78,9 +80,12 @@ class LabViewer(QWidget):
     activeChanged = Signal(object)          # key shown in the active slot
     controlsChanged = Signal()
 
-    def __init__(self, session, parent=None):
+    def __init__(self, session, parent=None, star_removal=False):
         super().__init__(parent)
         self.session = session
+        self.star_removal = star_removal
+        self.mode = "starless"
+        self._layers = {}
         self.state = ViewState()
         self.size = None
         self.crop = None
@@ -107,8 +112,10 @@ class LabViewer(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
         self.controls = QWidget()
-        top = QHBoxLayout(self.controls)
-        top.setContentsMargins(0, 0, 0, 0)
+        control_layout = QVBoxLayout(self.controls)
+        control_layout.setContentsMargins(0, 0, 0, 0)
+        top = QHBoxLayout()
+        control_layout.addLayout(top)
         top.addWidget(QLabel("Views"))
         self.layout_group = QButtonGroup(self)
         for n in (1, 2, 3, 4):
@@ -132,6 +139,18 @@ class LabViewer(QWidget):
         self.focus_button.setCheckable(True)
         self.focus_button.clicked.connect(self.set_focus)
         top.addWidget(self.focus_button)
+        self.mode_group = QButtonGroup(self)
+        if self.star_removal:
+            modes = QHBoxLayout()
+            control_layout.addLayout(modes)
+            for i, mode in enumerate(("starless", "stars")):
+                b = QToolButton()
+                b.setText(f"{mode.title()} (F{i + 1})")
+                b.setCheckable(True)
+                b.setChecked(i == 0)
+                self.mode_group.addButton(b, i)
+                modes.addWidget(b)
+            self.mode_group.idClicked.connect(lambda i: self.set_mode(("starless", "stars")[i]))
         self.slot_buttons, self.slot_combos = [], []
         self.tiles = []
         self.slot_group = QButtonGroup(self)
@@ -206,6 +225,14 @@ class LabViewer(QWidget):
         self.original_button.setChecked(self.show_original)
         self._update()
 
+    def set_mode(self, mode: str):
+        if not self.star_removal or mode not in ("starless", "stars"):
+            raise ValueError(f"unsupported star-removal view mode: {mode}")
+        self.mode = mode
+        self.mode_group.button(("starless", "stars").index(mode)).setChecked(True)
+        self.set_show_original(False)
+        self.controlsChanged.emit()
+
     def _place(self):
         for tile in self.tiles:
             self.grid.removeWidget(tile)
@@ -224,6 +251,8 @@ class LabViewer(QWidget):
         self.slot_buttons[self.active].setChecked(True)
         self.original_button.setEnabled(not self.picking)
         self.focus_button.setEnabled(not self.picking)
+        for b in self.mode_group.buttons():
+            b.setEnabled(not self.picking)
 
     def set_active(self, i: int):
         if not 0 <= i < 4 or (not self.single and i >= self.count) or self.picking:
@@ -286,10 +315,15 @@ class LabViewer(QWidget):
             self._stretch = None
             self._cache.clear()
             self._pending.clear()
+            self._layers.clear()
             if not self.picking:
                 self._set_size(ref)
         self.items = {k: (label, arr) for k, label, arr in items}
         self.order = [k for k, _, _ in items]
+        current = {id(arr) for _, arr in self.items.values() if arr is not None}
+        for key in list(self._layers):
+            if key not in current:
+                del self._layers[key]
         for i, k in enumerate(self.slots):
             if k is not None and k not in self.items:
                 self.slots[i], self.manual[i] = None, False
@@ -300,9 +334,22 @@ class LabViewer(QWidget):
                 self.slots[i] = queue.pop(0) if queue else None
         self._fill_combos()
         self._update()
-        for _, arr in self.items.values():
+        for key in self.items:
+            _, arr = self._image(key)
             if arr is not None:
                 self._source(arr)
+
+    def _image(self, key):
+        label, arr = self.items[key]
+        if not self.star_removal or key == INPUT:
+            return label, arr
+        if self.mode == "stars" and arr is not None and self._ref is not None:
+            hit = self._layers.get(id(arr))
+            if hit is None:
+                hit = (arr, self._ref - arr)
+                self._layers[id(arr)] = hit
+            arr = hit[1]
+        return f"{label} \u2014 {self.mode}", arr
 
     def _fill_combos(self):
         for i, c in enumerate(self.slot_combos):
@@ -310,7 +357,7 @@ class LabViewer(QWidget):
             c.clear()
             c.addItem("(empty)", None)
             for k in self.order:
-                c.addItem(self.items[k][0], k)
+                c.addItem(self._image(k)[0], k)
             slot = self.active if self.single and i == 0 else i
             idx = c.findData(INPUT if self.show_original or self.picking else self.slots[slot])
             self.slot_buttons[i].setText(SLOTS[slot])
@@ -372,6 +419,7 @@ class LabViewer(QWidget):
         self._cache[k] = (arr, src)
         if len(self._cache) > 24:
             keep = {id(a) for _, a in self.items.values()} | ({id(self.overview)} if self.overview is not None else set())
+            keep |= {id(a) for _, a in self._layers.values()}
             for key in [x for x in self._cache if x not in keep][: len(self._cache) - 24]:
                 del self._cache[key]
         self._update()
@@ -400,7 +448,7 @@ class LabViewer(QWidget):
                 self.placeholders[pane] = (f"Slot {SLOTS[slot]} is empty: choose a result above"
                                            if self._ref is not None else "Open an image (Ctrl+O)")
                 continue
-            label, arr = self.items[key]
+            label, arr = self._image(key)
             self.labels[pane] = f"{SLOTS[slot]}: {label}"
             self.sources[pane] = self._source(arr) if arr is not None else None
             self.placeholders[pane] = ("Rendering ..." if arr is not None else
@@ -479,13 +527,13 @@ def fmt_metric(m, v) -> str:
 
 
 class LabPage(ExternalPage):
-    """Deconvolution or noise-reduction lab (replaces the export / import page for these steps;
+    """Comparison lab (replaces the export / import page for these steps;
     export, import and skip stay available)."""
 
     def __init__(self, session, window, key: str):
         StepPage.__init__(self, session, window)
         self.key = key
-        self.starless = False
+        self.starless = key == "stars"
         s = workflow.step(key)
         self.left_title = s.title
         self.right_title = "Metrics"
@@ -495,8 +543,9 @@ class LabPage(ExternalPage):
         self._refresh_pending = False
         self._ref_requested = None
         self._licence = {}
+        self._imported_preview = None
 
-        self.viewer = LabViewer(session)
+        self.viewer = LabViewer(session, star_removal=self.starless)
         self.viewer.hovered.connect(window.show_coords)
         self.viewer.picked.connect(self._picked)
         self.viewer.activeChanged.connect(self._slot_activated)
@@ -508,6 +557,10 @@ class LabPage(ExternalPage):
         lay.addWidget(self.viewer.controls)
         lay.addWidget(hint("B: original / processed. F: focus / restore views. "
                            "Keys 1-4: select slot. Space: previous slot."))
+        if self.starless:
+            lay.addWidget(hint("F1: starless. F2: stars (input minus starless). Look for nebula structure "
+                               "in the stars layer and residual stars or dark holes in the starless image. "
+                               "Applying preserves the full original image together with its starless layer."))
 
         cand = QGroupBox("Candidates")
         cl = QVBoxLayout(cand)
@@ -568,7 +621,7 @@ class LabPage(ExternalPage):
         qf = QFormLayout(qbox)
         self.gpu_limit = QSpinBox()
         self.gpu_limit.setRange(1, 4)
-        self.gpu_limit.setToolTip("Simultaneous runs of tools that use the GPU (rc-astro, GraXpert, Prism). "
+        self.gpu_limit.setToolTip("Simultaneous runs of GPU tools (rc-astro, GraXpert, StarNet++, SyQon). "
                                   "One is safest: GPU memory is shared.")
         self.cpu_limit = QSpinBox()
         self.cpu_limit.setRange(1, 8)
@@ -614,7 +667,7 @@ class LabPage(ExternalPage):
 
         self.export_button = QPushButton("Export input ...")
         self.export_button.clicked.connect(self.export_input)
-        self.import_button = QPushButton("Import result ...")
+        self.import_button = QPushButton("Import starless layer ..." if self.starless else "Import result ...")
         self.import_button.clicked.connect(self.import_result)
         row = QHBoxLayout()
         row.addWidget(self.export_button)
@@ -657,6 +710,8 @@ class LabPage(ExternalPage):
             count = saved.get("count")
             if isinstance(count, int) and not isinstance(count, bool) and 1 <= count <= 4:
                 self.viewer.set_count(count)
+            if self.starless and saved.get("mode") in ("starless", "stars"):
+                self.viewer.set_mode(saved["mode"])
             slots = saved.get("slots")
             if isinstance(slots, list) and len(slots) == 4:
                 for i, index in enumerate(slots):
@@ -673,7 +728,10 @@ class LabPage(ExternalPage):
         indices = {c.uid: i for i, c in enumerate(self.lab.candidates)}
         slots = [INPUT if key == INPUT else indices.get(key) if manual else None
                  for key, manual in zip(self.viewer.slots, self.viewer.manual)]
-        return {**self.lab.state(), "viewer": {"count": self.viewer.count, "slots": slots}}
+        viewer = {"count": self.viewer.count, "slots": slots}
+        if self.starless:
+            viewer["mode"] = self.viewer.mode
+        return {**self.lab.state(), "viewer": viewer}
 
     def _viewer_controls_changed(self):
         c = self._selected()
@@ -753,6 +811,16 @@ class LabPage(ExternalPage):
             items.append((c.uid, f"{self._number(c)}. {c.label}", c.output if c.ok else None))
             if c.ok and c.compare:
                 auto.append(c.uid)
+        if self.starless and out is not None and out.starless is not None and out.meta.get("starless_path"):
+            preview_key = lab.preview.key(out.starless.shape)
+            hit = self._imported_preview
+            if hit is None or hit[0] is not out.starless or hit[1] != preview_key:
+                hit = (out.starless, preview_key, lab.preview.extract(out.starless)[0])
+                self._imported_preview = hit
+            items.append((IMPORTED, f"Imported: {out.label}", hit[2]))
+            auto.insert(0, IMPORTED)
+        else:
+            self._imported_preview = None
         self.viewer.set_content(items, auto, ref_arr)
         selected = self._selected()
         if selected is not None:
@@ -812,7 +880,7 @@ class LabPage(ExternalPage):
 
     def _request_licence(self):
         rc = self.session.rcastro
-        product = "bxt" if self.key == "deconv" else "nxt"
+        product = {"deconv": "bxt", "denoise": "nxt", "stars": "sxt"}[self.key]
         if rc is None or not rc.available()[0] or product in self._licence:
             return
         self._licence[product] = "checking the licence ..."
@@ -866,7 +934,7 @@ class LabPage(ExternalPage):
 
     def _slot_activated(self, key):
         self.list.blockSignals(True)
-        if key is not None and key != INPUT:
+        if key is not None and key != INPUT and self.lab.get(key) is not None:
             self._select(key)
         else:
             self.list.setCurrentRow(-1)
@@ -1078,7 +1146,9 @@ class LabPage(ExternalPage):
                 cells.append(f"<td align=right style='{colour}'>{fmt_metric(m, v)}</td>")
             rows.append("<tr>" + "".join(cells) + "</tr>")
         stars = "".join(f"<td align=right>{c.metrics.get('stars', '')}</td>" for c in done)
-        rows.append(f"<tr><td title='Stars matched and fitted in the output'>Stars measured</td>"
+        star_tip = ("Input star positions measured in the starless output" if self.starless else
+                    "Stars matched and fitted in the output")
+        rows.append(f"<tr><td title='{star_tip}'>Stars measured</td>"
                     f"<td align=right style='color:{style.MUTED}'>{len(ref.stars) if ref is not None else ''}</td>"
                     f"{stars}</tr>")
         runtime = "".join(f"<td align=right>{c.runtime:.1f}</td>" for c in done)
@@ -1106,7 +1176,7 @@ class LabPage(ExternalPage):
             parts.append("<h4>Failed</h4>" + "".join(
                 f"<p><b>#{self._number(c)} {html.escape(c.label)}</b>: "
                 f"{html.escape(c.error).replace(chr(10), '<br>')}</p>" for c in failed))
-        lic = [f"{'BlurXTerminator' if k == 'bxt' else 'NoiseXTerminator'}: {html.escape(v)}"
+        lic = [f"{PRODUCTS[k]}: {html.escape(v)}"
                for k, v in self._licence.items()]
         if lic:
             parts.append(f"<p style='color:{style.MUTED}'>RC-Astro CLI \u2014 {'; '.join(lic)}</p>")

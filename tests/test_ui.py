@@ -602,6 +602,112 @@ class WorkflowUi(unittest.TestCase):
         w.close()
         s.pool.shutdown(wait=True)
 
+    def test_star_lab_modes_selection_and_full_image_handoff(self):
+        from astrolab.adapters.base import RunResult
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        self.addCleanup(s.pool.shutdown, wait=True)
+        self.addCleanup(w.close)
+        s.open_array(self.img)
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+        s.skip_step("bge")
+        w.goto("stars")
+        page = w.pages["stars"]
+        lab, viewer = page.lab, page.viewer
+        self.assertEqual([c.tool for c in lab.candidates], ["starnet", "sxt", "syqon_starless"])
+        inp = s.pipeline.input_for("stars")
+
+        def run(tool, params, data, header, ctx, info):
+            factor = {"starnet": 0.85, "sxt": 0.9, "syqon_starless": 0.95}[tool.key]
+            return RunResult(data * factor, version=f"test {tool.key}", runtime_s=0.01)
+
+        with patch.object(s.lab_env, "status", return_value=(True, "test tool")), \
+                patch.object(s.lab_env, "run", side_effect=run) as dispatch:
+            page.run_all()
+            self.assertTrue(pump(self.app, lambda: all(c.ok for c in lab.candidates)
+                                 and s.lab_queue.wait_idle(0.01) and viewer.sources[1] is not None))
+            first, second, third = lab.candidates
+            self.assertIn("Residual star contrast", page.metrics_view.toPlainText())
+            self.assertIn("Nebula level in stars layer", page.metrics_view.toPlainText())
+            page._select(second.uid)
+            self.assertFalse(viewer.selection_active)
+            viewer.set_count(4)
+            self.assertEqual(viewer.active, 2)
+            QTest.mouseClick(viewer.panes[1], Qt.MouseButton.LeftButton)
+            self.assertIs(page._selected(), first)
+            before = list(viewer.slots)
+            viewer.setFocus()
+            QTest.keyClick(viewer, Qt.Key.Key_F2)
+            self.assertEqual(viewer.mode, "stars")
+            self.assertIn("stars", viewer.labels[1])
+            np.testing.assert_array_equal(viewer._image(first.uid)[1], lab.preview_input()[0] - first.output)
+            self.assertEqual(viewer.slots, before)
+            QTest.keyClick(viewer, Qt.Key.Key_B)
+            self.assertTrue(viewer.show_original)
+            self.assertIn("Input", viewer.labels[1])
+            QTest.keyClick(viewer, Qt.Key.Key_F1)
+            self.assertEqual(viewer.mode, "starless")
+            self.assertFalse(viewer.show_original)
+            self.assertIs(viewer._image(first.uid)[1], first.output)
+            QTest.keyClick(viewer, Qt.Key.Key_F)
+            self.assertTrue(viewer.focus)
+            QTest.keyClick(viewer, Qt.Key.Key_F)
+            self.assertFalse(viewer.focus)
+            self.assertEqual(viewer.count, 4)
+            page.apply_selected()
+            self.assertTrue(pump(self.app, lambda: s.pipeline.output("stars") is not None and s._jobs == 0))
+            stage = s.pipeline.output("stars")
+            self.assertIs(stage.data, inp.data)
+            self.assertIs(stage.starless, first.output)
+            self.assertEqual(stage.meta["stars"]["tool"], "starnet")
+            self.assertEqual(dispatch.call_count, 3)        # the whole-image preview is reused
+            self.assertIs(s.pipeline.final().data, inp.data)
+            self.assertIs(s.pipeline.final().starless, first.output)
+            exported = []
+            s.export_final(os.path.join(self.tmp, "star-output"), on_done=exported.append)
+            self.assertTrue(pump(self.app, lambda: exported and s._jobs == 0))
+            np.testing.assert_allclose(fileio.load(exported[0]["image"]).data, inp.data)
+            np.testing.assert_allclose(fileio.load(exported[0]["starless"]).data, first.output)
+            viewer.set_mode("stars")
+        w.close()
+        s.pool.shutdown(wait=True)
+        s2 = UiSession()
+        w2 = MainWindow(s2)
+        self.addCleanup(s2.pool.shutdown, wait=True)
+        self.addCleanup(w2.close)
+        self.assertEqual(w2.pages["stars"].viewer.mode, "stars")
+        self.assertEqual(w2.pages["stars"].viewer.count, 4)
+
+    def test_star_lab_displays_imported_starless_and_signed_stars(self):
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        self.addCleanup(s.pool.shutdown, wait=True)
+        self.addCleanup(w.close)
+        s.open_array(self.img)
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+        s.skip_step("bge")
+        w.goto("stars")
+        inp = s.pipeline.input_for("stars")
+        imported = inp.data + 0.001
+        path = os.path.join(self.tmp, "starless.fit")
+        fileio.write_fits(path, imported, roworder="BOTTOM-UP")
+        s.import_step("stars", path, starless=True)
+        page = w.pages["stars"]
+        self.assertTrue(pump(self.app, lambda: s.pipeline.output("stars") is not None
+                             and s._jobs == 0 and page.viewer.sources[1] is not None))
+        self.assertEqual(page.viewer.slots[1], "imported")
+        self.assertIn("Imported", page.viewer.labels[1])
+        page.viewer.pane_clicked(1)
+        self.assertIsNone(page._selected())
+        page.viewer.set_mode("stars")
+        stars = page.viewer._image("imported")[1]
+        np.testing.assert_allclose(stars, inp.data - imported, atol=1e-7)
+        self.assertLess(float(stars.max()), 0)
+        self.assertIs(s.pipeline.output("stars").data, inp.data)
+        np.testing.assert_allclose(s.pipeline.output("stars").starless, imported)
+
     def test_manual_crop_step_and_persisted_options(self):
         s = UiSession()
         w = MainWindow(s)

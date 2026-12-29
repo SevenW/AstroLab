@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 AstroLab contributors
-"""RC-Astro command-line tools (``rc-astro``): BlurXTerminator (``bxt``) and NoiseXTerminator (``nxt``).
+"""RC-Astro CLI: BlurXTerminator, NoiseXTerminator and StarXTerminator.
 
 The CLI is a separate RC-Astro product with its own (trial) licences per tool.  Each run writes the
 input as float32 FITS in a private folder and runs::
 
-    rc-astro <bxt|nxt> --device <auto|gpu|cpu> -o out.fits --overwrite --depth 32F [options] in.fits
+    rc-astro <bxt|nxt|sxt> --device <auto|gpu|cpu> -o out.fits --overwrite --depth 32F [options] in.fits
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import numpy as np
 from .. import fileio
 from .base import RunContext, RunResult, TempDir, ToolError, find_executable, match_orientation, run_process
 
-PRODUCTS = {"bxt": "BlurXTerminator", "nxt": "NoiseXTerminator"}
+PRODUCTS = {"bxt": "BlurXTerminator", "nxt": "NoiseXTerminator", "sxt": "StarXTerminator"}
 DEVICES = ("auto", "gpu", "cpu")
 
 

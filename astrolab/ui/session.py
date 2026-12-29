@@ -384,8 +384,8 @@ class UiSession(QObject):
                 hdr.add_history(f"AstroLab {__version__} {title.lower()}: {c.label}")
             meta = dict(inp.meta)
             meta[key] = labs.stage_meta(lab, c, res)
-            stage = workflow.Stage(out, hdr, inp.name, f"{title}: {c.label}", path=inp.path,
-                                   starless=inp.starless, meta=meta)
+            stage = workflow.Stage(inp.data if key == "stars" else out, hdr, inp.name, f"{title}: {c.label}",
+                                   path=inp.path, starless=out if key == "stars" else inp.starless, meta=meta)
             self.labChanged.emit(key, "applied", c.uid)
             self.set_stage(key, stage, expected_input=inp)
 

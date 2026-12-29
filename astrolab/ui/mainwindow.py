@@ -101,7 +101,8 @@ class SettingsDialog(QDialog):
                       "siril-scripts folder is Siril's local copy of the script repository (Scripts > Get "
                       "scripts); background extraction runs VeraLux_Nox.py from it, and the deconvolution and "
                       "noise labs run GraXpert-AI.py, SyQon Prism.py, CosmicClarity_Native.py and "
-                      "VeraLux_Silentium.py. The Cosmic "
+                      "VeraLux_Silentium.py. The star-removal lab runs SyQon Starless.py, RC-Astro SXT, "
+                      "and StarNet++ through Siril (configure StarNet's CLI in Siril's preferences). The Cosmic "
                       "Clarity models folder holds its AI4 models (found automatically in the script's own "
                       "folder or SetiAstroSuite Pro's).")
         note.setWordWrap(True)
@@ -241,7 +242,7 @@ class MainWindow(QMainWindow):
                       "color": steps.ColourPage(self.session, self, self.workflow_settings.get("spcc")),
                       "deconv": LabPage(self.session, self, "deconv"),
                       "denoise": LabPage(self.session, self, "denoise"),
-                      "stars": steps.ExternalPage(self.session, self, "stars"),
+                      "stars": LabPage(self.session, self, "stars"),
                       "stretch": steps.StretchPage(self.session, self)}
         self._page_index = {}
         for key in workflow.STEP_KEYS:
@@ -352,7 +353,9 @@ class MainWindow(QMainWindow):
         if obj is self and event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
             self.grid.set_show_original(False)
         if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
-                and event.key() in (Qt.Key.Key_B, Qt.Key.Key_F) and self.step in labs.STEPS
+                and event.key() in ((Qt.Key.Key_B, Qt.Key.Key_F, Qt.Key.Key_F1, Qt.Key.Key_F2)
+                                    if self.step == "stars" else (Qt.Key.Key_B, Qt.Key.Key_F))
+                and self.step in labs.STEPS
                 and isinstance(obj, QWidget) and obj.window() is self):
             focus = QApplication.focusWidget()
             if (isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox))
@@ -365,8 +368,10 @@ class MainWindow(QMainWindow):
             if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
                 if event.key() == Qt.Key.Key_B:
                     viewer.set_show_original(not viewer.show_original)
-                else:
+                elif event.key() == Qt.Key.Key_F:
                     viewer.set_focus(not viewer.focus)
+                else:
+                    viewer.set_mode("starless" if event.key() == Qt.Key.Key_F1 else "stars")
             return True
         if (event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
                 and event.key() == Qt.Key.Key_B and isinstance(obj, QWidget) and obj.window() is self):
