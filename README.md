@@ -55,7 +55,7 @@ step's result resets every later result.
    FWHM, ringing, noise amplification, noise reduction and detail and star preservation; then
    **Use selected on the full image**. Export / import / skip remain available. See
    [docs/M45_lab_comparison.md](docs/M45_lab_comparison.md) for measured results, timings and ratings.
-6. **Stars**: compare StarNet++ (through Siril), StarXTerminator CLI and SyQon Starless in the same
+6. **Stars**: compare StarNet++ (through Siril), StarXTerminator CLI and SyQon Axiom in the same
    lab layout. **F1** shows starless results; **F2** shows the stars layer (input minus starless).
    Metrics flag residual stars, star holes and nebula leakage into the stars layer. Apply the
    chosen tool to the full image, keeping the original together with its starless layer; export /

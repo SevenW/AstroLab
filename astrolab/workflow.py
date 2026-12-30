@@ -53,7 +53,7 @@ STEPS: tuple[Step, ...] = (
          "Splits the image into a starless layer and a stars layer so that StretchLab can stretch "
          "them separately. Compare removal, residual stars, star holes and nebula leakage before applying.",
          "Compared here: StarNet++ (Siril's reversible linear pre-stretch), StarXTerminator "
-         "(rc-astro CLI), SyQon Starless; or import a starless layer"),
+         "(rc-astro CLI), SyQon Axiom; or import a starless layer"),
     Step("stretch", "Stretch", "StretchLab hand-off", "stretch",
          "Steps that shape the look of the picture run after the linear stage. StretchLab "
          "compares stretches, optionally star-separated."),

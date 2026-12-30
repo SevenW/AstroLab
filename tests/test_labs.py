@@ -149,184 +149,7 @@ class LabCommands(unittest.TestCase):
                 np.testing.assert_array_equal(result.output, expected)
                 self.assertEqual(run.call_count, 1)
 
-    def test_prism_retries_mismatched_gpu_output_on_cpu(self):
-        inp = field((64, 80), stars=20)
-        expected = inp * 0.9
-        adapter = siril.SirilAdapter("siril-cli")
-        adapter._version = (1, 4, 6)
-        scripts = []
-
-        def run_script(image, header, script, ctx, roworder="TOP-DOWN"):
-            scripts.append(script)
-            if "--no-gpu" in script:
-                return expected, None, "CPU log"
-            return np.full_like(image, 0.0375), None, "GPU log"
-
-        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Prism.py")
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", side_effect=run_script):
-            result = env.run(labs.TOOLS["prism"], {"device": "gpu"}, inp, None, RunContext(), {})
-        np.testing.assert_array_equal(result.output, expected)
-        self.assertEqual(len(scripts), 2)
-        self.assertNotIn("--no-gpu", scripts[0])
-        self.assertIn("--no-gpu", scripts[1])
-        self.assertIn("--no-gpu", result.script)
-        self.assertIn("retried on CPU", result.warnings[0])
-        self.assertIn("GPU log", result.log)
-        self.assertIn("CPU log", result.log)
-
-    def test_prism_retry_failure_and_cpu_selection_do_not_hide_errors(self):
-        inp = field((64, 80), stars=20)
-        adapter = siril.SirilAdapter("siril-cli")
-        adapter._version = (1, 4, 6)
-        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Prism.py")
-        blank = np.full_like(inp, 0.0375)
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", side_effect=[
-                    (blank, None, "GPU log"), (blank, None, "CPU log")]) as run:
-            with self.assertRaisesRegex(ToolError, "CPU retry failed") as raised:
-                env.run(labs.TOOLS["prism"], {"device": "gpu"}, inp, None, RunContext(), {})
-            self.assertEqual(run.call_count, 2)
-            self.assertIn("GPU log", raised.exception.log)
-            self.assertIn("CPU log", raised.exception.log)
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", return_value=(blank, None, "CPU log")) as run:
-            with self.assertRaises(ImageMismatchError):
-                env.run(labs.TOOLS["prism"], {"device": "cpu"}, inp, None, RunContext(), {})
-            self.assertEqual(run.call_count, 1)
-
-    def test_prism_does_not_retry_other_errors_or_other_tools(self):
-        inp = field((64, 80), stars=20)
-        adapter = siril.SirilAdapter("siril-cli")
-        adapter._version = (1, 4, 6)
-        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: name)
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", side_effect=ToolError("script failed")) as run:
-            with self.assertRaisesRegex(ToolError, "script failed"):
-                env.run(labs.TOOLS["prism"], {"device": "gpu"}, inp, None, RunContext(), {})
-            self.assertEqual(run.call_count, 1)
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script",
-                             return_value=(np.zeros_like(inp), None, "GPU log")) as run:
-            with self.assertRaises(ImageMismatchError):
-                env.run(labs.TOOLS["graxpert_denoise"], {"device": "gpu"}, inp, None, RunContext(), {})
-            self.assertEqual(run.call_count, 1)
-
-    def test_syqon_retries_all_black_gpu_output_on_cpu(self):
-        inp = field((64, 80), stars=20)
-        expected = inp * 0.75
-        adapter = siril.SirilAdapter("siril-cli")
-        adapter._version = (1, 4, 6)
-        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Starless.py")
-        for black in (0.0, -0.001):
-            scripts = []
-
-            def run_script(image, header, script, ctx, roworder="TOP-DOWN"):
-                scripts.append(script)
-                self.assertIn("load starless_in", script)
-                self.assertEqual(roworder, "BOTTOM-UP")
-                return (expected, None, "CPU log") if "--no_gpu" in script else (
-                    np.full_like(image, black), None, "GPU log")
-
-            with self.subTest(black=black), \
-                    patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                    patch.object(adapter, "_run_script", side_effect=run_script):
-                result = env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
-            np.testing.assert_array_equal(result.output, expected)
-            self.assertEqual(len(scripts), 2)
-            self.assertNotIn("--no_gpu", scripts[0])
-            self.assertIn("--no_gpu", result.script)
-            self.assertIn("retried on CPU", result.warnings[0])
-            self.assertIn("GPU log", result.log)
-            self.assertIn("CPU log", result.log)
-
-    def test_syqon_black_cpu_output_fails_without_further_retry(self):
-        inp = field((64, 80), stars=20)
-        adapter = siril.SirilAdapter("siril-cli")
-        adapter._version = (1, 4, 6)
-        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Starless.py")
-        black = np.zeros_like(inp)
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", side_effect=[
-                    (black, None, "GPU log"), (black, None, "CPU log")]) as run:
-            with self.assertRaisesRegex(ToolError, "CPU retry failed.*all-black") as raised:
-                env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
-            self.assertEqual(run.call_count, 2)
-            self.assertIn("GPU log", raised.exception.log)
-            self.assertIn("CPU log", raised.exception.log)
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", return_value=(black, None, "CPU log")) as run:
-            with self.assertRaisesRegex(ImageMismatchError, "all-black"):
-                env.run(labs.TOOLS["syqon_starless"], {"device": "cpu"}, inp, None, RunContext(), {})
-            self.assertEqual(run.call_count, 1)
-
-    def test_syqon_retries_reported_memory_failure_even_with_positive_output(self):
-        inp = field((64, 80), stars=20)
-        adapter = siril.SirilAdapter("siril-cli")
-        adapter._version = (1, 4, 6)
-        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Starless.py")
-        bad = np.zeros_like(inp)
-        bad[0, 0, 0] = 0.001
-        expected = inp * 0.75
-        oom_log = "log: RuntimeError: CUDA out of memory. Tried to allocate 2 GiB"
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", side_effect=[
-                    (bad, None, oom_log), (expected, None, "CPU log")]) as run:
-            result = env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
-        np.testing.assert_array_equal(result.output, expected)
-        self.assertEqual(run.call_count, 2)
-        self.assertIn("out of memory", result.warnings[0])
-        self.assertIn(oom_log, result.log)
-        self.assertIn("CPU log", result.log)
-
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", side_effect=[
-                    (bad, None, oom_log), (bad, None, "log: MemoryError")]):
-            with self.assertRaisesRegex(ToolError, "CPU retry failed.*out of memory") as raised:
-                env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
-            self.assertIn(oom_log, raised.exception.log)
-            self.assertIn("MemoryError", raised.exception.log)
-
-        error = ToolError("Siril failed")
-        error.log = oom_log
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", side_effect=[error, (expected, None, "CPU log")]):
-            result = env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
-        self.assertIn("out of memory", result.warnings[0])
-
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script",
-                             return_value=(bad, None, "log: Failed to allocate memory")) as run:
-            with self.assertRaisesRegex(ToolError, "out of memory") as raised:
-                env.run(labs.TOOLS["syqon_starless"], {"device": "cpu"}, inp, None, RunContext(), {})
-            self.assertIn("Failed to allocate memory", raised.exception.log)
-            self.assertEqual(run.call_count, 1)
-
-    def test_syqon_does_not_retry_valid_dim_results_errors_or_cancellation(self):
-        inp = field((64, 80), stars=20)
-        adapter = siril.SirilAdapter("siril-cli")
-        adapter._version = (1, 4, 6)
-        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: "Starless.py")
-        dim = inp * 1e-8
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", return_value=(dim, None, "GPU log")) as run:
-            result = env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
-            np.testing.assert_array_equal(result.output, dim)
-            self.assertEqual(run.call_count, 1)
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", side_effect=ToolError("model missing")) as run:
-            with self.assertRaisesRegex(ToolError, "model missing"):
-                env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
-            self.assertEqual(run.call_count, 1)
-        ctx = RunContext()
-        ctx.cancel.set()
-        with patch.object(adapter, "available", return_value=(True, "siril-cli")), \
-                patch.object(adapter, "_run_script", return_value=(np.zeros_like(inp), None, "GPU log")) as run:
-            with self.assertRaises(Cancelled):
-                env.run(labs.TOOLS["syqon_starless"], {}, inp, None, ctx, {})
-            self.assertEqual(run.call_count, 1)
-
-    def test_star_tools_use_documented_commands_and_saved_starless_output(self):
+    def test_star_tools_use_documented_commands_and_active_output(self):
         seen = []
 
         class FakeSiril:
@@ -347,7 +170,7 @@ class LabCommands(unittest.TestCase):
                 seen.append((product, args, device))
                 return RunResult(inp * 0.5)
 
-        script = r"C:\scripts with spaces\SyQon\Starless.py"
+        script = r"C:\scripts with spaces\SyQon\SyQon_Studio_Complete.py"
         env = labs.ToolEnv(lambda: FakeSiril(), lambda: FakeRc(), scripts=lambda name: script)
         inp = np.ones((3, 32, 32), np.float32)
         env.run(labs.TOOLS["starnet"], {"upscale": True}, inp, None, RunContext(), {})
@@ -356,13 +179,45 @@ class LabCommands(unittest.TestCase):
         self.assertTrue(seen[-1][1]["starless"])
         env.run(labs.TOOLS["sxt"], {"device": "cpu"}, inp, None, RunContext(), {})
         self.assertEqual(seen[-1], ("sxt", [], "cpu"))
-        env.run(labs.TOOLS["syqon_starless"], {"device": "cpu", "model": "axiom3"},
+        env.run(labs.TOOLS["syqon_starless"], {"model": "v4", "studio_quality": True},
                 inp, None, RunContext(), {})
-        self.assertEqual(seen[-1][0], [f"pyscript {siril._quote(script)} --tile-size 512 --overlap 64 "
-                                      "--axiom3 --no_gpu", "load starless_in"])
+        self.assertEqual(seen[-1][0], [f"pyscript {siril._quote(script)} --model axiom "
+                                      "--axiom-stretch auto --overlap 64 --axiom-studio-quality"])
         self.assertEqual(seen[-1][1]["need"], siril.MIN_VERSION_PYSCRIPT)
         self.assertTrue(seen[-1][1]["must_change"])
         self.assertTrue(seen[-1][1]["starless"])
+
+    def test_syqon_studio_model_arguments(self):
+        prism = labs.TOOLS["prism"]
+        axiom = labs.TOOLS["syqon_starless"]
+        self.assertEqual(prism.script, axiom.script)
+        for model in ("essential", "advanced", "ultra", "max", "quantum"):
+            self.assertEqual(labs._script_args("prism", prism.coerce({"model": model}), 3),
+                             ["--model", f"prism-{model}"])
+        self.assertEqual(labs._script_args("syqon_starless",
+                         axiom.coerce({"model": "mini", "overlap": 96, "studio_quality": True}), 3),
+                         ["--model", "axiom-mini", "--axiom-stretch", "auto", "--overlap", "96"])
+        self.assertEqual(labs._script_args("syqon_starless",
+                         axiom.coerce({"model": "v4", "studio_quality": True}), 3),
+                         ["--model", "axiom", "--axiom-stretch", "auto", "--overlap", "64",
+                          "--axiom-studio-quality"])
+
+    def test_axiom_rejects_black_output_and_memory_failure_without_retry(self):
+        inp = field((64, 80), stars=20)
+        adapter = siril.SirilAdapter("siril-cli")
+        adapter._version = (1, 4, 6)
+        env = labs.ToolEnv(lambda: adapter, scripts=lambda name: name)
+        for output, log, message in (
+            (np.zeros_like(inp), "studio log", "all-black"),
+            (inp * 0.9, "log: CUDA out of memory", "out of memory"),
+        ):
+            with self.subTest(message=message), \
+                    patch.object(adapter, "available", return_value=(True, "siril-cli")), \
+                    patch.object(adapter, "_run_script", return_value=(output, None, log)) as run:
+                with self.assertRaisesRegex(ToolError, message) as raised:
+                    env.run(labs.TOOLS["syqon_starless"], {}, inp, None, RunContext(), {})
+                self.assertEqual(run.call_count, 1)
+                self.assertIn(log, raised.exception.log)
 
     def test_sxt_adapter_loads_starless_pixels_and_reports_failure(self):
         from astrolab import fileio
@@ -398,7 +253,7 @@ class LabCommands(unittest.TestCase):
         adapter = siril.SirilAdapter("siril-cli")
         adapter._version = (1, 4, 6)
         rc = rcastro.RcAstroAdapter("rc-astro")
-        env = labs.ToolEnv(lambda: adapter, lambda: rc, scripts=lambda name: "Starless.py")
+        env = labs.ToolEnv(lambda: adapter, lambda: rc, scripts=lambda name: name)
 
         def process(cmd, folder, ctx):
             if cmd[1] == "sxt":
@@ -408,7 +263,8 @@ class LabCommands(unittest.TestCase):
                 with open(os.path.join(folder, "script.ssf"), encoding="utf-8") as fh:
                     script = fh.read()
                 if "pyscript" in script:
-                    self.assertIn("load starless_in", script)
+                    self.assertIn("--model axiom-mini", script)
+                    self.assertNotIn("load starless_in", script)
             image = fileio.load(src)
             self.assertEqual(image.meta["roworder"], "BOTTOM-UP")
             np.testing.assert_array_equal(image.data, inp)
@@ -464,8 +320,6 @@ class LabCommands(unittest.TestCase):
                          ["--correct-only"])
         self.assertEqual(labs._script_args("graxpert_deconv", labs.TOOLS["graxpert_deconv"].defaults(), 3.2),
                          ["-deconv_obj", "-strength=0.5", "-psfsize=3.20"])
-        self.assertEqual(labs._script_args("prism", labs.TOOLS["prism"].coerce({"device": "cpu"}), 3),
-                         ["--model", "mini", "--modulation=1", "--no-gpu"])
         self.assertEqual(labs.TOOLS["bxt"].coerce({"ss": 9, "device": "tpu"})["ss"], 0.7)
         nxt = labs.TOOLS["nxt"]
         self.assertEqual(labs._rc_args("nxt", nxt.defaults())[:2], ["--dn", "0.9"])
@@ -659,7 +513,7 @@ class LabEngine(unittest.TestCase):
     def test_device_change_and_explicit_rerun_do_not_reuse_cache(self):
         lab = self.lab
         lab.set_preview(labs.Preview("full"))
-        c = lab.add("prism", {"device": "gpu"})
+        c = lab.add("graxpert_denoise", {"device": "gpu"})
         self.assertTrue(lab.run(c))
         self.assertTrue(self.queue.wait_idle(30))
         self.assertTrue(c.ok, c.error)

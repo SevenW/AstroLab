@@ -118,6 +118,7 @@ CC_ABOUT = ("siril-scripts CosmicClarity_Native.py (Cosmic Clarity AI4 in Siril'
             "MPS or the CPU), run through its command line. Needs the AI4 models: downloaded on the Models tab "
             "of the script's window, or SetiAstroSuite Pro's models folder.")
 CC_SHARPEN_MODES = {"both": "Both", "stellar": "Stellar Only", "non-stellar": "Non-Stellar Only"}
+SYQON_SCRIPT = "SyQon_Studio_Complete.py"
 
 TOOLS: dict[str, Tool] = {t.key: t for t in (
     Tool("builtin_rl", "deconv", "Richardson-Lucy (AstroLab)", "builtin",
@@ -202,11 +203,11 @@ TOOLS: dict[str, Tool] = {t.key: t for t in (
          about="siril-scripts GraXpert-AI.py (needs GraXpert). On macOS GraXpert-AI-AS.py is preferred: "
                "it runs the denoise models with CoreML when they have been converted with Onnx2CoreML.py."),
     Tool("prism", "denoise", "SyQon Prism", "pyscript",
-         (Param("model", "Model", "choice", "mini", choices=("mini", "deep"),
-                tip="deep needs the licensed SyQon model."),
-          Param("modulation", "Modulation", "float", 1.0, 0.0, 1.0, 0.05), _device(("gpu", "cpu"), "gpu")),
-         accel=True, script="Prism.py", about="siril-scripts SyQon/Prism.py. If GPU output does not match the "
-         "input, AstroLab retries on the CPU; this can take much longer on large images."),
+         (Param("model", "Model", "choice", "essential",
+                choices=("essential", "advanced", "ultra", "max", "quantum"),
+                tip="Premium models require a SyQon Studio entitlement."),),
+         accel=True, script=SYQON_SCRIPT,
+         about="SyQon Studio via its Siril script. Sign in and install models in SyQon Studio."),
     Tool("cc_denoise", "denoise", "Cosmic Clarity denoise", "pyscript",
          (Param("strength", "Luminance strength", "float", 0.5, 0.0, 1.0, 0.05, tip="--denoise-strength"),
           Param("color", "Colour strength", "float", 0.5, 0.0, 1.0, 0.05, tip="--denoise-color"),
@@ -242,15 +243,13 @@ TOOLS: dict[str, Tool] = {t.key: t for t in (
     Tool("sxt", "stars", "StarXTerminator", "rcastro", (_device(),),
          accel=True, native_scale=True, about="RC-Astro CLI (rc-astro sxt). Requires an SXT CLI licence "
          "and its model; the output is the starless image."),
-    Tool("syqon_starless", "stars", "SyQon Starless", "pyscript",
-         (Param("model", "Model", "choice", "zenith", choices=("zenith", "axiom3"),
-                tip="Zenith downloads on first use; Axiom V3 requires the separately installed model."),
-          Param("tile_size", "Tile size (px)", "choice", 512, choices=(256, 320, 384, 512, 640, 768, 896, 1024)),
+    Tool("syqon_starless", "stars", "SyQon Axiom", "pyscript",
+         (Param("model", "Model", "choice", "mini", choices=("mini", "v4"),
+                tip="Axiom V4 requires a SyQon Studio entitlement."),
           Param("overlap", "Tile overlap (px)", "choice", 64, choices=(0, 16, 32, 48, 64, 96, 128)),
-          _device(("gpu", "cpu"), "gpu")),
-         accel=True, native_scale=True, script="Starless.py",
-         about="siril-scripts SyQon/Starless.py (Siril 1.4+), in programmatic mode. Uses reversible "
-               "stretching for linear input. Models live in Siril's user-data syqon_starless folder."),
+          Param("studio_quality", "Studio quality", "bool", False, tip="ScarRepair; Axiom V4 only.")),
+         accel=True, native_scale=True, script=SYQON_SCRIPT,
+         about="SyQon Studio via its Siril script, with automatic stretch for linear input."),
 )}
 
 DEFAULTS = {
@@ -385,57 +384,25 @@ class ToolEnv:
                 head.append(_quote(f"--models-dir={self.models_dir(tool.models)}"))
         cmd = " ".join(head + args)
         commands = [cmd]
-        if tool.key == "syqon_starless":
-            commands.append("load starless_in")
-
-        def run_commands(commands):
-            try:
-                result = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
-                                       must_change=True, starless=tool.step == "stars")
-            except ToolError as err:
-                log = getattr(err, "log", "")
-                problem = _memory_error(f"{err}\n{log}") if tool.key == "syqon_starless" else ""
-                if not problem:
-                    raise
-                failure = ImageMismatchError(f"SyQon Starless ran out of memory: {problem}")
-                failure.log = log
-                raise failure from err
-            problem = _memory_error(result.log) if tool.key == "syqon_starless" else ""
-            if problem:
-                err = ImageMismatchError(f"SyQon Starless ran out of memory: {problem}")
-                err.log = result.log
-                raise err
-            if tool.key == "syqon_starless" and np.max(result.output) <= 0:
-                err = ImageMismatchError("SyQon Starless produced an all-black (non-positive) image")
-                err.log = result.log
-                raise err
-            return result
 
         try:
-            res = run_commands(commands)
-        except ImageMismatchError as err:
-            if tool.key not in ("prism", "syqon_starless") or p["device"] != "gpu":
+            res = siril.run_lab(inp, header, commands, ctx, need=MIN_VERSION_PYSCRIPT, what=tool.label,
+                                must_change=True, starless=tool.step == "stars")
+        except ToolError as err:
+            log = getattr(err, "log", "")
+            problem = _memory_error(f"{err}\n{log}") if tool.key == "syqon_starless" else ""
+            if not problem:
                 raise
-            if ctx.cancel.is_set():
-                raise Cancelled() from err
-            gpu_log = getattr(err, "log", "")
-            err.__traceback__ = None
-            warning = ("Prism GPU output did not match the input; retried on CPU" if tool.key == "prism"
-                       else f"{err}; retried on CPU")
-            ctx.say(warning)
-            cpu_args = _script_args(tool.key, {**p, "device": "cpu"}, fwhm)
-            cpu_commands = [" ".join(head + cpu_args)]
-            if tool.key == "syqon_starless":
-                cpu_commands.append("load starless_in")
-            try:
-                res = run_commands(cpu_commands)
-            except ToolError as cpu_err:
-                failure = ToolError(f"{warning}; CPU retry failed: {cpu_err}")
-                failure.log = "\n".join(filter(None, (gpu_log, warning, getattr(cpu_err, "log", ""))))
-                raise failure from cpu_err
-            res.log = "\n".join(filter(None, (gpu_log, warning, res.log)))
-            res.warnings.append(warning)
-            res.runtime_s = time.perf_counter() - t0
+            failure = ImageMismatchError(f"SyQon Axiom ran out of memory: {problem}")
+            failure.log = log
+            raise failure from err
+        problem = _memory_error(res.log) if tool.key == "syqon_starless" else ""
+        if problem or (tool.key == "syqon_starless" and np.max(res.output) <= 0):
+            message = (f"SyQon Axiom ran out of memory: {problem}" if problem
+                       else "SyQon Axiom produced an all-black (non-positive) image")
+            err = ImageMismatchError(message)
+            err.log = res.log
+            raise err
         name = " ".join(x for x in (os.path.basename(path), script_version(res.log)) if x)
         res.version = ", ".join(x for x in (res.version, name, script_backend(res.log)) if x)
         return res
@@ -523,11 +490,14 @@ def _rc_args(key: str, p: dict) -> list[str]:
 def _script_args(key: str, p: dict, fwhm: float) -> list[str]:
     from .adapters.siril import _quote
     cpu = p.get("device") == "cpu"
+    if key == "prism":
+        return ["--model", f"prism-{p['model']}"]
     if key == "syqon_starless":
-        args = ["--tile-size", str(p["tile_size"]), "--overlap", str(p["overlap"])]
-        if p["model"] == "axiom3":
-            args.append("--axiom3")
-        return args + (["--no_gpu"] if cpu else [])
+        args = ["--model", "axiom" if p["model"] == "v4" else "axiom-mini",
+                "--axiom-stretch", "auto", "--overlap", str(p["overlap"])]
+        if p["model"] == "v4" and p["studio_quality"]:
+            args.append("--axiom-studio-quality")
+        return args
     if key == "cc_sharpen":
         args = ["--mode", "sharpen", _quote(f"--sharpening-mode={CC_SHARPEN_MODES[p['target']]}"),
                 f"--stellar-amount={p['stellar']:g}", f"--nonstellar-amount={p['nonstellar']:g}"]
@@ -555,8 +525,7 @@ def _script_args(key: str, p: dict, fwhm: float) -> list[str]:
     elif key == "graxpert_denoise":
         args = ["-denoise", f"-strength={p['strength']:g}"]
     else:
-        args = ["--model", p["model"], f"--modulation={p['modulation']:g}"]
-        return args + (["--no-gpu"] if cpu else [])
+        raise ToolError(f"unknown Siril script tool {key}")
     return args + (["-nogpu"] if cpu else [])
 
 

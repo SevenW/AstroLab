@@ -100,8 +100,8 @@ class SettingsDialog(QDialog):
                       "StretchLab launcher is run_stretchlab.bat (Windows) or run_stretchlab.sh (macOS). The "
                       "siril-scripts folder is Siril's local copy of the script repository (Scripts > Get "
                       "scripts); background extraction runs VeraLux_Nox.py from it, and the deconvolution and "
-                      "noise labs run GraXpert-AI.py, SyQon Prism.py, CosmicClarity_Native.py and "
-                      "VeraLux_Silentium.py. The star-removal lab runs SyQon Starless.py, RC-Astro SXT, "
+                      "noise labs run GraXpert-AI.py, SyQon_Studio_Complete.py, CosmicClarity_Native.py and "
+                      "VeraLux_Silentium.py. The star-removal lab runs SyQon_Studio_Complete.py, RC-Astro SXT, "
                       "and StarNet++ through Siril (configure StarNet's CLI in Siril's preferences). The Cosmic "
                       "Clarity models folder holds its AI4 models (found automatically in the script's own "
                       "folder or SetiAstroSuite Pro's).")

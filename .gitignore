@@ -11,3 +11,4 @@ runs/
 .env
 .env.*
 !.env.example
+/SyQon-examples

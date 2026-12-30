@@ -10,7 +10,7 @@ AstroLab follows the linear part of StretchLab's
 | 3 | Colour | Siril `platesolve` + `spcc` | SPCC measures star photometry against Gaia spectra; it needs linear, gradient-free data and the field's coordinates. |
 | 4 | Deconvolution | AstroLab lab comparing Siril (RL, Wiener, split Bregman), BlurXTerminator, GraXpert AI, Cosmic Clarity and a reference RL; or an imported result | Blur is a convolution only on linear data. |
 | 5 | Noise | AstroLab lab comparing Siril denoise, NoiseXTerminator, GraXpert AI, SyQon Prism, Cosmic Clarity, VeraLux Silentium and a reference wavelet; or an imported result | Deconvolution amplifies noise; keep this reduction gentle. |
-| 6 | Stars | AstroLab lab comparing StarNet++, StarXTerminator CLI and SyQon Starless; or an imported layer | A starless layer lets StretchLab stretch stars and nebula separately. |
+| 6 | Stars | AstroLab lab comparing StarNet++, StarXTerminator CLI and SyQon Axiom; or an imported layer | A starless layer lets StretchLab stretch stars and nebula separately. |
 | 7 | Stretch | StretchLab | Everything that shapes the look comes after the linear stage. |
 
 ## How results flow
@@ -126,7 +126,7 @@ remain available for programs AstroLab cannot run (PixInsight, ...).
 | Noise | Siril denoise | `denoise -mod=1` (NL-Bayes; also `-vst`, `-da3d`, `-sos=`) | NL-Bayes and VST candidates |
 | Noise | NoiseXTerminator | RC-Astro CLI `rc-astro nxt` | `--dn 0.9 --fs 5 --it 2`; *separate colour strength* uses `--di` / `--dc` (the CLI rejects `--dn` with per-band options) |
 | Noise | GraXpert AI denoise | `GraXpert-AI-AS.py` / `GraXpert-AI.py -denoise` | strength 0.5 |
-| Noise | SyQon Prism | siril-scripts `SyQon/Prism.py` | *mini* model (*deep* needs a licence) |
+| Noise | SyQon Prism | `SyQon_Studio_Complete.py` via `pyscript` | Essential; Advanced, Ultra, Max and Quantum require Studio entitlements |
 | Noise | Cosmic Clarity denoise | `CosmicClarity_Native.py --mode denoise`, via `pyscript` and AstroLab's launcher | luminance and colour 0.5, *full* mode, AI4 network (also *lite* and *walking*) |
 | Noise | VeraLux Silentium | engine of siril-scripts `VeraLux/VeraLux_Silentium.py`, via `pyscript` and AstroLab's launcher | the script's defaults: intensity 25, detail guard 50%, shadow smoothness 10%, chroma 30%, adaptive noise model, stars protected with `findstar` |
 
@@ -140,10 +140,8 @@ locations, or with `ASTROLAB_RCASTRO`; the right panel shows its licence state. 
 stay in the list and report why they cannot run. Other scripts found during the inventory
 (SCUNet, DeepSNR) are not offered: they need separate installs or work on stretched data.
 
-Prism can produce a blank GPU result on large images. If its GPU output fails the image-matching
-check, AstroLab retries on the CPU and reports the retry in the result warnings and log. CPU
-processing can take substantially longer; selecting CPU directly avoids the failed GPU attempt.
-An invalid CPU result is still rejected.
+Prism results that fail the image-matching check are rejected. The Studio script does not expose
+device selection or CPU retry.
 
 **Cosmic Clarity and VeraLux.** Siril runs the scripts in its own Python, and AstroLab
 does the same: `pyscript` starts a small launcher from `astrolab/sirilscripts`, which imports the
@@ -289,7 +287,7 @@ Check the F2 view for nebula structure accidentally removed with the stars.
 |---|---|
 | StarNet++ | Install its CLI and configure its path in Siril Preferences > Miscellaneous. AstroLab runs `starnet -stretch -nostarmask`: Siril temporarily stretches linear data and inversely stretches the starless result. Optional 2x upscaling and stride controls are available. |
 | StarXTerminator | Install the RC-Astro CLI and activate its SXT licence. AstroLab runs `rc-astro sxt` with the selected device and float32 FITS output. |
-| SyQon Starless | Install/update `SyQon/Starless.py` with Siril's Scripts > Get scripts, or set the siril-scripts folder in AstroLab. Siril 1.4+ is required. Zenith downloads on first use; Axiom V3 needs its model in Siril's user-data `syqon_starless` folder. Tile size, overlap and GPU/CPU controls map to the script's programmatic interface. AstroLab explicitly loads the saved `starless_in` result so a failed in-place update cannot be mistaken for success. |
+| SyQon Axiom | Install `SyQon_Studio_Complete.py` in a Siril script folder and install and sign in to SyQon Studio. Siril 1.4+ is required. Choose Axiom Mini or licensed Axiom V4, overlap, and optionally Studio quality for V4. The script updates the active image; no separate `starless_in` file is loaded. |
 
 Starless layers are checked for matching dimensions, not pixel correlation with the input:
 removing bright stars can leave almost no correlation in a star-dominated field. Orientation
@@ -297,8 +295,8 @@ comes from the file's row order, and AstroLab passes standard bottom-up FITS to 
 Imported starless layers must likewise have the correct file orientation and dimensions.
 Tool failures, missing outputs and unchanged Siril script results still report errors. The F2
 stars layer is derived from the input minus this loaded starless image, not a separate starmask file.
-SyQon Starless output with no positive pixels or a reported out-of-memory error is rejected. A GPU
-run is retried once on CPU, with both logs retained and a warning; an invalid CPU result still fails.
+SyQon Axiom output with no positive pixels or a reported out-of-memory error is rejected. The
+Studio script does not expose device selection, so AstroLab cannot retry on the CPU.
 
 Use a full-resolution region for comparisons: downscaling alters small stars and their artefacts.
 Unavailable tools and model/licence errors are shown rather than replaced with another algorithm.
@@ -343,7 +341,7 @@ input-minus-starless difference; neither file contains the display stretch.
 
 Interfaces verified against [Siril's StarNet command](https://siril.readthedocs.io/en/stable/Commands.html#starnet),
 [RC-Astro's CLI installation guide](https://www.rc-astro.com/stand-alone-rc-astro-tools-installation-instructions/)
-and [SyQon Starless.py](https://gitlab.com/free-astro/siril-scripts/-/blob/main/SyQon/Starless.py).
+and [SyQon's CLI documentation](https://syqon.eu/develop).
 Automated tests cover commands and workflow integration with test adapters; the three external
 neural-network tools still require validation with your installed executables, licences and models.
 
