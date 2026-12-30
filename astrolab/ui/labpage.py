@@ -973,6 +973,7 @@ class LabPage(ExternalPage):
             tool = labs.TOOLS[c.tool]
             for p in tool.params:
                 _set_widget(self._param_widgets[p.name], p, c.params[p.name])
+            self._update_param_visibility(c)
             return
         while self.param_form.rowCount():
             self.param_form.removeRow(0)
@@ -994,6 +995,7 @@ class LabPage(ExternalPage):
                 w.valueChanged.connect(lambda _=None, p=p: self._param_changed(p))
             self._param_widgets[p.name] = w
             self.param_form.addRow(p.label, w)
+        self._update_param_visibility(c)
         about = hint(tool.about)
         self.param_form.addRow(about)
         ok, msg = self.lab.status(c)
@@ -1002,11 +1004,16 @@ class LabPage(ExternalPage):
         elif tool.family == "pyscript":
             self.param_form.addRow(hint(f"Script: {msg}"))
 
+    def _update_param_visibility(self, c):
+        if c.tool == "syqon_starless":
+            self.param_form.setRowVisible(self._param_widgets["studio_quality"], c.params["model"] == "v4")
+
     def _param_changed(self, p):
         c = self._selected()
         if c is None or p.name not in self._param_widgets:
             return
         self.lab.set_params(c, {p.name: _widget_value(self._param_widgets[p.name], p)})
+        self._update_param_visibility(c)
         self.window.save_workflow_settings()
 
     def _show_log(self):

@@ -729,6 +729,46 @@ class WorkflowUi(unittest.TestCase):
         w.close()
         s.pool.shutdown(wait=True)
 
+    def test_axiom_studio_quality_only_shown_for_v4(self):
+        from astrolab import labs
+
+        s = UiSession()
+        w = MainWindow(s)
+        w.show()
+        self.addCleanup(s.pool.shutdown, wait=True)
+        self.addCleanup(w.close)
+        s.open_array(self.img)
+        self.assertTrue(pump(self.app, lambda: s.ws.input is not None and s._jobs == 0))
+        s.skip_step("bge")
+        w.goto("stars")
+        page = w.pages["stars"]
+        candidate = next(c for c in page.lab.candidates if c.tool == "syqon_starless")
+        page._select(candidate.uid)
+        self.app.processEvents()
+        model = page._param_widgets["model"]
+        quality = page._param_widgets["studio_quality"]
+        self.assertFalse(page.param_form.isRowVisible(quality))
+
+        model.setCurrentIndex(model.findData("v4"))
+        self.assertTrue(page.param_form.isRowVisible(quality))
+        quality.setChecked(True)
+        args = labs._script_args(candidate.tool, candidate.params, 3)
+        self.assertEqual(args[-1], "--axiom-studio-quality")
+
+        model.setCurrentIndex(model.findData("mini"))
+        self.assertFalse(page.param_form.isRowVisible(quality))
+        self.assertNotIn("--axiom-studio-quality", labs._script_args(candidate.tool, candidate.params, 3))
+        page._select(page.lab.candidates[0].uid)
+        page._select(candidate.uid)
+        quality = page._param_widgets["studio_quality"]
+        self.assertFalse(page.param_form.isRowVisible(quality))
+        model = page._param_widgets["model"]
+        model.setCurrentIndex(model.findData("v4"))
+        self.assertTrue(page.param_form.isRowVisible(quality))
+        self.assertTrue(quality.isChecked())
+        quality.setChecked(False)
+        self.assertNotIn("--axiom-studio-quality", labs._script_args(candidate.tool, candidate.params, 3))
+
     def test_star_lab_modes_selection_and_full_image_handoff(self):
         from astrolab.adapters.base import RunResult
         s = UiSession()
