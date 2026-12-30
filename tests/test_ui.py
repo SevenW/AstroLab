@@ -1088,6 +1088,14 @@ class WorkflowUi(unittest.TestCase):
         page.viewer.flip()
         self.assertEqual(page.viewer.labels[0], "A: Input (preview)")
 
+        parallax = next(c for c in lab.candidates if c.tool == "parallax")
+        page._select(parallax.uid)
+        model = page._param_widgets["model"]
+        model.setCurrentIndex(model.findData("ultra"))
+        page._param_widgets["strength"].setValue(0.7)
+        page._param_widgets["deblur"].setValue(0.2)
+        self.assertEqual(parallax.params, {"model": "ultra", "strength": 0.7, "deblur": 0.2})
+
         page._select(rl.uid)
         page.apply_selected()
         self.assertTrue(pump(self.app, lambda: s.pipeline.output("deconv") is not None and s._jobs == 0))

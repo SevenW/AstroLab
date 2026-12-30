@@ -119,6 +119,8 @@ CC_ABOUT = ("siril-scripts CosmicClarity_Native.py (Cosmic Clarity AI4 in Siril'
             "of the script's window, or SetiAstroSuite Pro's models folder.")
 CC_SHARPEN_MODES = {"both": "Both", "stellar": "Stellar Only", "non-stellar": "Non-Stellar Only"}
 SYQON_SCRIPT = "SyQon_Studio_Complete.py"
+PARALLAX_MODELS = {"nano": "parallax-nano", "fast": "parallax-v2",
+                   "ultra": "parallax-ultra", "natural": "parallax-natural"}
 
 TOOLS: dict[str, Tool] = {t.key: t for t in (
     Tool("builtin_rl", "deconv", "Richardson-Lucy (AstroLab)", "builtin",
@@ -157,6 +159,14 @@ TOOLS: dict[str, Tool] = {t.key: t for t in (
          about="siril-scripts GraXpert-AI.py (needs GraXpert and its deconvolution models). On macOS "
                "GraXpert-AI-AS.py is preferred: it runs the models with CoreML when they have been "
                "converted with Onnx2CoreML.py."),
+    Tool("parallax", "deconv", "SyQon Parallax", "pyscript",
+         (Param("model", "Model", "choice", "nano", choices=tuple(PARALLAX_MODELS),
+                tip="Nano is free; Fast, Ultra and Natural require a SyQon Studio entitlement."),
+          Param("strength", "Application strength", "float", 1.0, 0.0, 1.0, 0.05,
+                tip="Blend the complete processed image with the input; not a separate star-sharpening control."),
+          Param("deblur", "Deblur strength", "float", 0.5, 0.0, 1.0, 0.05)),
+         accel=True, native_scale=True, script=SYQON_SCRIPT,
+         about="SyQon Studio via its Siril script. Sign in and install models in SyQon Studio."),
     Tool("cc_sharpen", "deconv", "Cosmic Clarity sharpen", "pyscript",
          (Param("target", "Sharpen", "choice", "both", choices=tuple(CC_SHARPEN_MODES),
                 tip="Stars, non-stellar detail or both (--sharpening-mode)."),
@@ -254,7 +264,7 @@ TOOLS: dict[str, Tool] = {t.key: t for t in (
 
 DEFAULTS = {
     "deconv": [("builtin_rl", {}), ("siril_rl", {}), ("siril_wiener", {}), ("bxt", {}), ("graxpert_deconv", {}),
-               ("cc_sharpen", {})],
+               ("cc_sharpen", {}), ("parallax", {})],
     "denoise": [("builtin_starlet", {}), ("siril_denoise", {}), ("siril_denoise", {"method": "vst"}),
                 ("nxt", {}), ("graxpert_denoise", {}), ("prism", {}), ("cc_denoise", {}), ("silentium", {})],
     "stars": [("starnet", {}), ("sxt", {}), ("syqon_starless", {})],
@@ -360,6 +370,11 @@ class ToolEnv:
         if not ok:
             raise ToolError(msg)
         t0 = time.perf_counter()
+        if tool.key == "parallax" and p["strength"] == 0:
+            if ctx.cancel.is_set():
+                raise Cancelled()
+            return RunResult(inp.copy(), version="AstroLab", runtime_s=time.perf_counter() - t0,
+                             warnings=["Parallax was not run because application strength is zero."])
         fwhm = float(info.get("fwhm") or 0.0) or 3.0
         if tool.family == "builtin":
             if tool.key == "builtin_rl":
@@ -492,6 +507,9 @@ def _script_args(key: str, p: dict, fwhm: float) -> list[str]:
     cpu = p.get("device") == "cpu"
     if key == "prism":
         return ["--model", f"prism-{p['model']}"]
+    if key == "parallax":
+        return ["--model", PARALLAX_MODELS[p["model"]], "--application", f"{p['strength']:g}",
+                "--deblur-strength", f"{p['deblur']:g}"]
     if key == "syqon_starless":
         args = ["--model", "axiom" if p["model"] == "v4" else "axiom-mini",
                 "--axiom-stretch", "auto", "--overlap", str(p["overlap"])]

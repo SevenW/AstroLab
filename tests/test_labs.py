@@ -202,6 +202,39 @@ class LabCommands(unittest.TestCase):
                          ["--model", "axiom", "--axiom-stretch", "auto", "--overlap", "64",
                           "--axiom-studio-quality"])
 
+    def test_parallax_runs_studio_models_with_selected_strengths(self):
+        seen = []
+
+        class FakeSiril:
+            _version = (1, 4, 6)
+
+            def available(self):
+                return True, "siril"
+
+            def run_lab(self, inp, header, commands, ctx, **kwargs):
+                seen.append((commands, kwargs))
+                return RunResult(inp * 0.9)
+
+        script = r"C:\scripts with spaces\SyQon_Studio_Complete.py"
+        env = labs.ToolEnv(lambda: FakeSiril(), scripts=lambda name: script)
+        inp = field((64, 80), stars=20)
+        tool = labs.TOOLS["parallax"]
+        self.assertIn(("parallax", {}), labs.DEFAULTS["deconv"])
+        for model, cli_model in (("nano", "parallax-nano"), ("fast", "parallax-v2"),
+                                 ("ultra", "parallax-ultra"), ("natural", "parallax-natural")):
+            with self.subTest(model=model):
+                env.run(tool, {"model": model, "strength": 0.7, "deblur": 0.2},
+                        inp, None, RunContext(), {})
+                self.assertEqual(seen[-1][0], [f"pyscript {siril._quote(script)} --model {cli_model} "
+                                              "--application 0.7 --deblur-strength 0.2"])
+                self.assertEqual(seen[-1][1]["need"], siril.MIN_VERSION_PYSCRIPT)
+                self.assertTrue(seen[-1][1]["must_change"])
+
+        result = env.run(tool, {"strength": 0}, inp, None, RunContext(), {})
+        np.testing.assert_array_equal(result.output, inp)
+        self.assertEqual(len(seen), 4)
+        self.assertIn("not run", result.warnings[0])
+
     def test_axiom_rejects_black_output_and_memory_failure_without_retry(self):
         inp = field((64, 80), stars=20)
         adapter = siril.SirilAdapter("siril-cli")

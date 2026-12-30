@@ -122,6 +122,7 @@ remain available for programs AstroLab cannot run (PixInsight, ...).
 | Deconv | BlurXTerminator | RC-Astro CLI `rc-astro bxt` | sharpen stars 0.5, halos 0, nonstellar 0.5, automatic PSF |
 | Deconv | GraXpert AI deconvolution | `GraXpert-AI-AS.py` (macOS, CoreML) or siril-scripts `GraXpert-AI.py`, via `pyscript` | object model, strength 0.5, PSF size = measured FWHM |
 | Deconv | Cosmic Clarity sharpen | siril-scripts `CosmicClarity_Native.py --mode sharpen`, via `pyscript` and AstroLab's launcher | stars and non-stellar, both 0.5, automatic PSF, AI4 models |
+| Deconv | SyQon Parallax | `SyQon_Studio_Complete.py` via `pyscript` | Nano; Fast, Ultra and Natural require Studio entitlements. Application strength blends the full result with the input; deblur strength controls deblurring. At zero application strength no model is run. |
 | Noise | Starlet threshold (AstroLab) | in process, soft-thresholded wavelet | 2.5 sigma, 4 scales |
 | Noise | Siril denoise | `denoise -mod=1` (NL-Bayes; also `-vst`, `-da3d`, `-sos=`) | NL-Bayes and VST candidates |
 | Noise | NoiseXTerminator | RC-Astro CLI `rc-astro nxt` | `--dn 0.9 --fs 5 --it 2`; *separate colour strength* uses `--di` / `--dc` (the CLI rejects `--dn` with per-band options) |

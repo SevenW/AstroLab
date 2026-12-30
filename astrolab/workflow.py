@@ -43,7 +43,7 @@ STEPS: tuple[Step, ...] = (
          "Blur is modelled as a convolution, which holds only on linear data. Run it after "
          "calibration and before noise reduction.",
          "Compared here: Siril Richardson-Lucy / Wiener / split Bregman, BlurXTerminator (rc-astro "
-         "CLI), GraXpert AI; or import a result from PixInsight and others"),
+         "CLI), GraXpert AI, SyQon Parallax; or import a result from PixInsight and others"),
     Step("denoise", "Noise", "Light noise reduction", "lab",
          "Deconvolution amplifies noise, so reduce it afterwards. Keep it gentle: the stretch "
          "exposes the rest, and stronger reduction comes later.",
