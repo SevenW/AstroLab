@@ -956,6 +956,9 @@ class WorkflowUi(unittest.TestCase):
                 self.assertTrue(s.apply_lab("stars", c, force=True))
             self.assertTrue(pump(self.app, lambda: "stars" not in s.lab_apply and s._jobs == 0))
             self.assertEqual(run.call_count, 1)
+            page._show_log()
+            self.assertIn("Full image", page.log.toPlainText())
+            self.assertIn("finished", page.log.toPlainText())
             again = os.path.join(self.tmp, "applied-layers")
             with patch("astrolab.ui.labpage.QFileDialog.getExistingDirectory", return_value=again):
                 page.export_layers_button.click()

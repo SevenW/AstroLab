@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -19,6 +20,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 
 from .. import display, fileio, labs, settings, workflow
 from .. import masks as masks_mod
+from ..adapters.siril import log_lines
 from ..workspace import Workspace
 
 MODES = ("corrected", "model", "absorbed", "patches")
@@ -81,6 +83,7 @@ class UiSession(QObject):
         self.lab_queue.listeners.append(lambda: self.bus.call.emit((self._lab_event, ("", "queue", None))))
         self.labs: dict[str, labs.Lab] = {}
         self.lab_apply: dict[str, object] = {}
+        self.apply_logs: dict[tuple[str, object], str] = {}     # (step, candidate uid) -> full-image run log
         for key in labs.STEPS:
             lab = labs.Lab(key, self.lab_env, self.lab_queue)
             lab.add_defaults()
@@ -371,7 +374,28 @@ class UiSession(QObject):
         self.lab_apply[key] = ctx
         title = workflow.step(key).title
         self.message.emit(f"{title}: running {c.label} on the full image ...")
+        t0 = time.monotonic()
+        stamp = lambda: time.strftime("%H:%M:%S")                      # noqa: E731
+        self.apply_logs[(key, c.uid)] = f"[{stamp()}] Full image: running {c.label} ..."
         self.labChanged.emit(key, "apply", c.uid)
+
+        def record(status, res=None, err=None):
+            parts = [f"[{stamp()}] Full image: {c.label} {status} after {time.monotonic() - t0:.1f} s"
+                     + (f" ({inp.data.shape[-1]}x{inp.data.shape[-2]} px)" if inp.data.ndim >= 2 else "")]
+            if err:
+                parts.append(f"Error: {err}")
+            if res is not None:
+                parts += [f"Warning: {w}" for w in res.warnings]
+                if res.version:
+                    parts.append(f"Ran with: {res.version}")
+                if res.script:
+                    parts.append(f"Script / command:\n{res.script}")
+                if res.log:
+                    parts.append(log_lines(res.log) or res.log)
+            extra = "\n".join(ctx.log)
+            if err and extra:
+                parts.append(log_lines(extra) or extra)
+            self.apply_logs[(key, c.uid)] = "\n".join(parts)
 
         def job():
             return lab.apply(c, ctx, force=force)
@@ -379,6 +403,7 @@ class UiSession(QObject):
         def done(result):
             self.lab_apply.pop(key, None)
             out, res = result
+            record("finished", res)
             hdr = inp.header.copy() if inp.header is not None else None
             if hdr is not None:
                 hdr.add_history(f"AstroLab {__version__} {title.lower()}: {c.label}")
@@ -391,6 +416,7 @@ class UiSession(QObject):
 
         def failed(e):
             self.lab_apply.pop(key, None)
+            record("cancelled" if ctx.cancel.is_set() else "failed", err=e)
             self.labChanged.emit(key, "applied", None)
             self.message.emit(f"{title}: full-image run cancelled." if ctx.cancel.is_set()
                               else f"{title}: {c.label} failed: {e}")

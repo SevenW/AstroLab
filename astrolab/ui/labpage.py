@@ -1031,6 +1031,9 @@ class LabPage(ExternalPage):
             parts.append(f"Script / command:\n{c.script}")
         if c.log:
             parts.append(log_lines(c.log) or c.log)
+        applied = self.session.apply_logs.get((self.key, c.uid))
+        if applied:
+            parts.append(applied)
         self.log.setPlainText("\n\n".join(parts))
 
     # ------------------------------------------------------------------ preview
