@@ -453,6 +453,12 @@ class UiSession(QObject):
         from ..adapters.base import RunContext
         inp = self.sync_lab("stars")
         stage = self.pipeline.output("stars")
+        if candidate is not None and stage is not None and stage.starless is not None:
+            # already applied to the full image (same input, tool and parameters): reuse, don't re-run
+            m = stage.meta.get("stars") or {}
+            if (stage.data is inp.data and m.get("tool") == candidate.tool
+                    and m.get("params") == dict(candidate.params)):
+                candidate = None
         if inp is None or (candidate is None and (stage is None or stage.starless is None)):
             self.message.emit("Select a finished Stars candidate or apply/import a starless layer before exporting.")
             return

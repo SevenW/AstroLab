@@ -950,6 +950,18 @@ class WorkflowUi(unittest.TestCase):
         np.testing.assert_array_equal(starless.data, expected)
         np.testing.assert_array_equal(stars.data, inp.data - expected)
         self.assertLess(float(stars.data.max()), 0)
+        # applied to the full image: exporting the same selected candidate must not run the tool again
+        with patch.object(s.lab_env, "run", return_value=RunResult(expected)) as run:
+            with patch.object(s.labs["stars"], "status", return_value=(True, "")):
+                self.assertTrue(s.apply_lab("stars", c, force=True))
+            self.assertTrue(pump(self.app, lambda: "stars" not in s.lab_apply and s._jobs == 0))
+            self.assertEqual(run.call_count, 1)
+            again = os.path.join(self.tmp, "applied-layers")
+            with patch("astrolab.ui.labpage.QFileDialog.getExistingDirectory", return_value=again):
+                page.export_layers_button.click()
+            self.assertTrue(pump(self.app, lambda: os.path.isfile(os.path.join(again, "m45_stars.fit"))))
+            self.assertEqual(run.call_count, 1)
+        s.clear_step("stars")
         self.assertIsNone(s.pipeline.output("stars"))
         s.import_step("stars", starless_path, starless=True)
         self.assertTrue(pump(self.app, lambda: s._jobs == 0))
