@@ -990,10 +990,11 @@ class WorkflowUi(unittest.TestCase):
                 patch("astrolab.workflow.launch_stretchlab") as launch:
             page.open_stretchlab()
             self.assertTrue(pump(self.app, lambda: launch.called and s._jobs == 0))
-            launcher, image, starless = launch.call_args.args
+            launcher, image, starless, stars = launch.call_args.args
             self.assertEqual(launcher, "run_stretchlab.bat")
             np.testing.assert_array_equal(fileio.load(image).data, inp.data)
             np.testing.assert_array_equal(fileio.load(starless).data, expected)
+            np.testing.assert_allclose(fileio.load(stars).data, inp.data - expected, atol=1e-6)
             self.assertTrue(os.path.isfile(os.path.join(folder, "m45_workflow.json")))
         messages = []
         s.message.connect(messages.append)

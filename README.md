@@ -60,7 +60,7 @@ step's result resets every later result.
    Metrics flag residual stars, star holes and nebula leakage into the stars layer. Apply the
    chosen tool to the full image, keeping the original together with its starless layer; export /
    import / skip remain available. See [docs/workflow.md](docs/workflow.md#6-stars) for setup.
-7. **Stretch**: export the linear result (plus starless layer and a JSON record of the steps)
+7. **Stretch**: export the linear result (plus starless and stars layers and a JSON record of the steps)
    and open it in [StretchLab](https://github.com/SevenW/StretchLab). The launcher is found next
    to the AstroLab folder, in File > Tool locations, or with `ASTROLAB_STRETCHLAB`.
 

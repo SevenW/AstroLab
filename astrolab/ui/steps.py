@@ -660,7 +660,7 @@ class StretchPage(StepPage):
         self.launcher_label = hint("")
         lay.addWidget(self.launcher_label)
         lay.addWidget(hint("Exports a standard (bottom-up) float32 FITS with the plate solution, the starless "
-                           "layer when there is one, and a JSON record of the steps."))
+                           "and stars layers when there is a starless layer, and a JSON record of the steps."))
         self.right = QTextBrowser()
         self._folder = ""
 
@@ -722,7 +722,8 @@ class StretchPage(StepPage):
 
         def launch(files):
             try:
-                workflow.launch_stretchlab(launcher, files["image"], files.get("starless"))
+                workflow.launch_stretchlab(launcher, files["image"], files.get("starless"),
+                                          files.get("stars"))
                 self.session.message.emit(f"Opened {os.path.basename(files['image'])} in StretchLab.")
             except OSError as e:
                 self.session.message.emit(f"Could not start StretchLab: {e}")

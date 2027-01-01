@@ -417,7 +417,8 @@ class UiSession(QObject):
         self.submit(job, on_done=on_done or (lambda p: self.message.emit(f"Exported {p}")))
 
     def export_final(self, folder: str, on_done=None):
-        """The linear result, its starless layer and a JSON record of the workflow, for StretchLab."""
+        """The linear result (with stars), its starless layer, the signed stars layer (image - starless)
+        and a JSON record of the workflow, for StretchLab."""
         final = self.pipeline.final()
         if final is None:
             return
@@ -433,6 +434,8 @@ class UiSession(QObject):
             if final.starless is not None:
                 out["starless"] = os.path.join(folder, f"{stem}_starless.fit")
                 fileio.write_fits(out["starless"], final.starless, final.header, roworder="BOTTOM-UP")
+                out["stars"] = os.path.join(folder, f"{stem}_stars.fit")
+                fileio.write_fits(out["stars"], final.data - final.starless, final.header, roworder="BOTTOM-UP")
             out["manifest"] = os.path.join(folder, f"{stem}_workflow.json")
             record = {"astrolab": __version__, "source": self.pipeline.original.path or self.pipeline.original.name,
                       "steps": [{"step": k, "result": label} for k, label in history],

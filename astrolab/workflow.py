@@ -263,10 +263,11 @@ def find_stretchlab(configured: str | None = None) -> str | None:
     return None
 
 
-def stretchlab_command(launcher: str, image: str, starless: str | None = None):
-    """Command that opens ``image`` (and its starless layer) in StretchLab: an argument list, or for
-    a Windows batch file one ``cmd /s /c ""launcher" "args""`` string (cmd's quoting rules)."""
-    args = [image] + (["--starless", starless] if starless else [])
+def stretchlab_command(launcher: str, image: str, starless: str | None = None, stars: str | None = None):
+    """Command that opens ``image`` (the linear image with its stars) in StretchLab, together with its
+    ``--starless`` and ``--stars`` layers when given: an argument list, or for a Windows batch file
+    one ``cmd /s /c ""launcher" "args""`` string (cmd's quoting rules)."""
+    args = [image] + (["--starless", starless] if starless else []) + (["--stars", stars] if stars else [])
     if launcher.lower().endswith(".sh"):
         return ["/bin/bash", launcher] + args
     if launcher.lower().endswith((".bat", ".cmd")):
@@ -275,11 +276,11 @@ def stretchlab_command(launcher: str, image: str, starless: str | None = None):
     return [launcher] + args
 
 
-def launch_stretchlab(launcher: str, image: str, starless: str | None = None):
+def launch_stretchlab(launcher: str, image: str, starless: str | None = None, stars: str | None = None):
     import os
     import subprocess
     import sys
-    cmd = stretchlab_command(launcher, image, starless)
+    cmd = stretchlab_command(launcher, image, starless, stars)
     kw = {"cwd": os.path.dirname(launcher)}
     if sys.platform == "win32":
         kw["creationflags"] = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)

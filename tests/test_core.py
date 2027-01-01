@@ -946,8 +946,9 @@ class WorkflowCore(unittest.TestCase):
         self.assertEqual(p.final().label, "Original")
 
     def test_stretchlab_command(self):
-        self.assertEqual(workflow.stretchlab_command("/x/run_stretchlab.sh", "/d/a b.fit", "/d/s.fit"),
-                         ["/bin/bash", "/x/run_stretchlab.sh", "/d/a b.fit", "--starless", "/d/s.fit"])
+        self.assertEqual(workflow.stretchlab_command("/x/run_stretchlab.sh", "/d/a b.fit", "/d/s.fit", "/d/t.fit"),
+                         ["/bin/bash", "/x/run_stretchlab.sh", "/d/a b.fit", "--starless", "/d/s.fit",
+                          "--stars", "/d/t.fit"])
         self.assertEqual(workflow.stretchlab_command(r"C:\S L\run_stretchlab.bat", r"C:\d\a b.fit"),
                          'cmd.exe /s /c ""C:\\S L\\run_stretchlab.bat" "C:\\d\\a b.fit""')
         with tempfile.TemporaryDirectory() as t:
